@@ -130,7 +130,7 @@ evidencia ajena entra al libro con actor y hora.
 - Que el patrón simplemente no use el sistema: el tablero muestra jornadas esperadas sin marcas.
 - La validez jurídica final del consentimiento y del expediente la firma un abogado laboral.
 
-### 3.11 Identidad del que marca (propuesta, por confirmar con el usuario)
+### 3.11 Identidad del que marca (HECHO 2026-10-20; la propuesta original sigue abajo)
 Niveles configurables por empresa, de menor a mayor:
 1. **Básico:** usuario y contraseña del CRM. Solo evidencia de IP/dispositivo.
 2. **Reforzado (default recomendado):** dispositivo registrado. El teléfono o navegador del trabajador
@@ -648,3 +648,27 @@ El libro existe, está encadenado y se verifica. Todavía sin pantallas: lo que 
   final.
 - **Antes del piloto de octubre:** montar `iamet-piloto` como empresa aparte, para que el libro real
   de IAMET arranque limpio el 01 de enero.
+- **Llave del propio aparato y consentimiento de biométricos — HECHO 2026-10-20.** Lo propuesto en
+  §3.11 como «reforzado» ya existe de verdad (`rh/llaves.py`, WebAuthn verificado a mano sobre
+  `cryptography`): el teléfono de la persona firma la marca después de reconocerla por rostro,
+  huella o el código del aparato, y **ningún dato biométrico llega al sistema**. Es una casilla del
+  perfil (`llave_aparato`) que **se suma** a la identidad, no la sustituye, con la asignación por
+  persona que ya daban los perfiles.
+  - **En quiosco no aplica, por un hallazgo que cambió el plan:** el Face ID de una tablet
+    compartida reconoce **una sola cara**, la de quien la configuró. Una llave por trabajador en
+    una tablet compartida sería peor que un PIN, porque *parece* biométrico y la abriría la cara
+    del supervisor. En tablet se queda PIN + foto al marcar. Decisión del usuario, 2026-10-20.
+  - **Tres desviaciones conscientes respecto a §3.11:** (1) no hay tope de 2 aparatos —el tablero
+    y la ficha muestran la lista, que es lo que delata una anomalía—; (2) el alta la hace la propia
+    persona desde su sesión, no RH: exigir a RH significaría que nadie puede registrar su aparato
+    su primer día, y una sesión abierta en su teléfono es tan confiable como su contraseña;
+    (3) la llave **no** cierra la colusión voluntaria —si alguien presta su contraseña y su
+    teléfono, ningún esquema lo impide—; lo que cierra es prestar nada más la contraseña.
+  - **Consentimiento de biométricos:** tercer documento firmable, y hacía falta de verdad — el
+    reloj de BajaNet lleva días guardando plantillas de huella sin que nadie haya firmado nada. Se
+    le pide **sólo** a quien está dado de alta con huella en un reloj. Se puede **retirar**, y
+    retirarlo significa algo: la firma deja de valer en todas las pantallas y el sistema dice de
+    qué reloj hay que borrar su huella. **Falta que el abogado revise esta redacción también.**
+  - **Vender el checador de huella en la mensualidad** quedó como idea del usuario (2026-10-20):
+    el filtro técnico no es el precio sino que el equipo hable ADMS/push; el filtro de negocio es
+    el plazo mínimo, porque el fierro se paga el día uno y se recupera en N meses.
