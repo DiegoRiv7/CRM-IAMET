@@ -1101,6 +1101,9 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'fecha': a.fecha_inicio.isoformat() if a.fecha_inicio else None,
             'fecha_legible': a.fecha_inicio.strftime('%Y-%m-%d %H:%M') if a.fecha_inicio else '—',
             'oportunidad_id': a.oportunidad_id,
+            # Deeplink LISTO para el chip clickable: abre ESTA actividad de
+            # calendario (no la oportunidad). El modelo lo copia tal cual.
+            'deeplink': f'actividad:{a.id}',
         }
 
     def _tarea_to_row(t):
@@ -1111,6 +1114,9 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'fecha': t.fecha_limite.isoformat() if t.fecha_limite else None,
             'fecha_legible': t.fecha_limite.strftime('%Y-%m-%d %H:%M') if t.fecha_limite else '—',
             'oportunidad_id': t.oportunidad_id,
+            # Deeplink LISTO para el chip clickable: abre ESTA tarea (no la
+            # oportunidad). El modelo lo copia tal cual.
+            'deeplink': f'tarea:{t.id}',
         }
 
     vencidas = []

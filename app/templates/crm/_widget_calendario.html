@@ -4791,6 +4791,45 @@
         document.getElementById('widgetOppVerActividad').style.display='flex';
     };
 
+    // Abre el visor de una actividad de calendario por su id SIN depender de
+    // que el calendario ya haya cargado sus eventos. Lo usa el asistente IA:
+    // hace fetch del detalle, siembra un evento sintético en _globalEvents y
+    // reutiliza woVerActividadGenerica para poblar el mismo modal.
+    window.woVerActividadPorId = function (actId) {
+        fetch('/app/api/actividades/' + actId + '/')
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+                if (!d) return;
+                var start = d.start || d.fecha_inicio || null;
+                var end = d.end || d.fecha_fin || start;
+                var synthetic = {
+                    id: actId,
+                    title: d.title || d.titulo || 'Actividad',
+                    start: start,
+                    end: end,
+                    description: d.description || d.descripcion || '',
+                    color: d.color || '#1D1D1F',
+                    extendedProps: {
+                        esTarea: false,
+                        description: d.description || d.descripcion || '',
+                        tipo_actividad: d.tipo || d.tipo_actividad || 'otro',
+                        completada: !!d.completada,
+                        participants: d.participants || [],
+                        opportunity: d.opportunity || null,
+                        correo: d.correo || null,
+                        creado_por: d.creado_por || null,
+                    },
+                };
+                var ix = _globalEvents.findIndex(function (ev) { return String(ev.id) === String(actId); });
+                if (ix === -1) _globalEvents.push(synthetic);
+                else _globalEvents[ix] = synthetic;
+                if (typeof window.woVerActividadGenerica === 'function') {
+                    window.woVerActividadGenerica(actId);
+                }
+            })
+            .catch(function () { /* noop */ });
+    };
+
     // Pinta la sección de Resultado (solo lectura) en el visor de actividad.
     // Se muestra solo si la actividad está completada y tiene resultado/estatus/archivos.
     window.woVerActPintarResultado = function (d) {

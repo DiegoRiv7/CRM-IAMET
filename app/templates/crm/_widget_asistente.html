@@ -611,6 +611,40 @@ un icono estático. Saludo personalizado con first_name del user.
     background: linear-gradient(135deg, rgba(0,102,255,0.15), rgba(99,102,241,0.15));
     border-color: var(--ai-blue);
 }
+/* Chips de TAREA (ámbar) y ACTIVIDAD (teal): mismo patrón que --opp pero
+   con color propio para distinguir de un vistazo tarea vs actividad. Cada
+   uno abre SU modal, no la oportunidad. */
+.asist-msg-bubble .asist-link--tarea,
+.asist-msg-bubble .asist-link--actividad {
+    padding: 2px 8px;
+    border-radius: 6px;
+    text-decoration: none;
+    display: inline-flex; align-items: center; gap: 4px;
+    border: 1px solid transparent;
+}
+.asist-msg-bubble .asist-link--tarea::before,
+.asist-msg-bubble .asist-link--actividad::before {
+    content: '↗';
+    font-size: 0.8em; opacity: 0.65;
+}
+.asist-msg-bubble .asist-link--tarea {
+    color: #B45309;
+    background: linear-gradient(135deg, rgba(245,158,11,0.10), rgba(217,119,6,0.10));
+    border-color: rgba(217, 119, 6, 0.22);
+}
+.asist-msg-bubble .asist-link--tarea:hover {
+    background: linear-gradient(135deg, rgba(245,158,11,0.18), rgba(217,119,6,0.18));
+    border-color: #D97706;
+}
+.asist-msg-bubble .asist-link--actividad {
+    color: #0F766E;
+    background: linear-gradient(135deg, rgba(20,184,166,0.10), rgba(13,148,136,0.10));
+    border-color: rgba(13, 148, 136, 0.22);
+}
+.asist-msg-bubble .asist-link--actividad:hover {
+    background: linear-gradient(135deg, rgba(20,184,166,0.18), rgba(13,148,136,0.18));
+    border-color: #0D9488;
+}
 /* ─── KPI Grid (cards tipo dashboard dentro del chat) ───
    Se renderea cuando el modelo escribe `::: kpis ... :::`. Cada fila
    se convierte en una card con label arriba, value gigante en medio
