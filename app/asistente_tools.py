@@ -1085,15 +1085,32 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
     hoy_fin = hoy_inicio + timedelta(days=1)
     semana_fin = hoy_inicio + timedelta(days=7)
 
-    # Calendario (Actividad)
-    acts = Actividad.objects.filter(
-        Q(creado_por=target) | Q(participantes=target)
-    ).filter(completada=False).distinct()
+    # Filtro por tipo: "tarea" = SOLO TareaOportunidad; "actividad" = SOLO
+    # Actividad de calendario; vacío/"todas" = ambas. Respeta la palabra
+    # EXACTA del usuario (pidió "tareas" → no mezclar actividades).
+    tipo_filtro = (args.get('tipo') or '').strip().lower()
+    if tipo_filtro in ('tarea', 'tareas'):
+        tipo_filtro = 'tarea'
+    elif tipo_filtro in ('actividad', 'actividades'):
+        tipo_filtro = 'actividad'
+    else:
+        tipo_filtro = 'todas'
 
-    # Tareas de oportunidad
-    tareas = TareaOportunidad.objects.filter(
-        responsable=target, estado='pendiente', fecha_limite__isnull=False,
-    )
+    # Calendario (Actividad) — solo si no se pidió exclusivamente tareas.
+    if tipo_filtro == 'tarea':
+        acts = Actividad.objects.none()
+    else:
+        acts = Actividad.objects.filter(
+            Q(creado_por=target) | Q(participantes=target)
+        ).filter(completada=False).distinct()
+
+    # Tareas de oportunidad — solo si no se pidió exclusivamente actividades.
+    if tipo_filtro == 'actividad':
+        tareas = TareaOportunidad.objects.none()
+    else:
+        tareas = TareaOportunidad.objects.filter(
+            responsable=target, estado='pendiente', fecha_limite__isnull=False,
+        )
 
     def _act_to_row(a):
         return {
@@ -1964,11 +1981,13 @@ TOOL_SCHEMAS: list[dict] = [
         'function': {
             'name': 'actividades_pendientes',
             'description': (
-                'Actividades del calendario + tareas pendientes (no completadas) '
-                'del usuario actual, agrupadas en vencidas / hoy / esta_semana / '
-                'proximas. Acepta vendedor_username opcional (solo supervisores). '
-                'Usa cuando el user pregunte "qué tengo hoy", "actividades '
-                'pendientes", "mis vencidas", "qué tiene agendado Ana".'
+                'Pendientes (no completados) del usuario, agrupados en vencidas / '
+                'hoy / esta_semana / proximas. Incluye DOS cosas distintas: '
+                'TAREAS de oportunidad (TareaOportunidad) y ACTIVIDADES de '
+                'calendario (Actividad). Usa el parámetro `tipo` para respetar la '
+                'palabra EXACTA del usuario: "tareas" → solo tareas; '
+                '"actividades" → solo actividades; "pendientes/agenda/qué tengo" '
+                '→ ambas. Acepta vendedor_username opcional (solo supervisores).'
             ),
             'parameters': {
                 'type': 'object',
@@ -1976,6 +1995,17 @@ TOOL_SCHEMAS: list[dict] = [
                     'vendedor_username': {
                         'type': 'string',
                         'description': 'Ver actividades de otro vendedor (solo supervisores).',
+                    },
+                    'tipo': {
+                        'type': 'string',
+                        'enum': ['tarea', 'actividad', 'todas'],
+                        'description': (
+                            'Filtra el tipo de pendiente. "tarea" = SOLO tareas '
+                            'de oportunidad; "actividad" = SOLO actividades de '
+                            'calendario; "todas" (default) = ambas. OBLIGATORIO '
+                            'respetar la palabra del usuario: si dice "tareas" '
+                            'pasa "tarea", si dice "actividades" pasa "actividad".'
+                        ),
                     },
                 },
             },
