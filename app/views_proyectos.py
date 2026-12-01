@@ -3075,6 +3075,7 @@ def actividad_detail(request, pk):
                         {'error': 'Para completarla hay que dejar constancia: '
                                   'escribe el resultado o adjunta un archivo.'},
                         status=400)
+            _recien_completada = bool(data['completada']) and not actividad.completada
             actividad.completada = data['completada']
             actividad.save(update_fields=['completada'])
             # Si es actividad de oportunidad, completar la TareaOportunidad vinculada
@@ -3092,6 +3093,26 @@ def actividad_detail(request, pk):
                         _t.save(update_fields=['estado'])
                 except Exception:
                     pass
+                # Publicar el resultado en la CONVERSACIÓN del expediente (no en la
+                # descripción): el texto de lo que se hizo + la primera imagen del
+                # resultado, si la hay. Solo al completarse (evita duplicados).
+                if _recien_completada:
+                    try:
+                        from .models import MensajeOportunidad
+                        _res = (actividad.resultado or '').strip()
+                        _msg = 'Actividad completada: ' + (actividad.titulo or '')
+                        if _res:
+                            _msg += ' — ' + _res
+                        _img = (actividad.resultado_archivos.filter(tipo_archivo='imagen').first()
+                                or actividad.resultado_archivos.filter(mime_type__startswith='image/').first())
+                        MensajeOportunidad.objects.create(
+                            oportunidad_id=actividad.oportunidad_id,
+                            usuario=request.user,
+                            texto=_msg,
+                            imagen=(_img.archivo if _img else None),
+                        )
+                    except Exception:
+                        pass
             # Si es actividad del programa de obra, sincronizar la ProgramacionActividad vinculada
             if actividad.completada:
                 try:
@@ -5040,6 +5061,7 @@ def api_tarea_opp_detalle(request, tarea_id):
         'fecha_creacion': tarea.fecha_creacion.isoformat(),
         'oportunidad_id': tarea.oportunidad_id,
         'oportunidad_nombre': tarea.oportunidad.oportunidad if tarea.oportunidad else '',
+        'actividad_calendario_id': tarea.actividad_calendario_id,
         'creado_por_data': user_data(tarea.creado_por),
         'responsable_data': user_data(tarea.responsable),
         'participantes': [user_data(u) for u in tarea.participantes.all()],

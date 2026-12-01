@@ -3127,6 +3127,9 @@ matarían los bindings posteriores del mismo try-block. El markup original
                         document.getElementById('woVerActNombre').textContent = t.error;
                         return;
                     }
+                    // Id de la actividad de calendario ligada: lo usamos para pedir
+                    // el resultado al completar (y que el backend lo postee a la conversación).
+                    window._woCurrentViewingActCalId = t.actividad_calendario_id || null;
                     document.getElementById('woVerActNombre').textContent = t.titulo || 'Sin título';
 
                     var _fmtDTt=function(d){return d.getDate()+'/'+(d.getMonth()+1)+'/'+d.getFullYear()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');};
@@ -3425,6 +3428,12 @@ matarían los bindings posteriores del mismo try-block. El markup original
                 var bC = document.getElementById('woVerActBtnCompletar');
                 if (bC) bC.style.display = 'none';
                 if (typeof calGlobalRefetch === 'function') setTimeout(calGlobalRefetch, 200);
+                // Refrescar la conversación del expediente para que aparezca el
+                // resultado recién posteado por el backend.
+                var _oppRef = window._woCurrentOppId || (typeof _woCurrentOppId !== 'undefined' ? _woCurrentOppId : null);
+                if (_oppRef && typeof woCargarNotas === 'function') {
+                    setTimeout(function () { try { woCargarNotas(_oppRef); } catch (e) {} }, 350);
+                }
                 // Cerrar diálogo y visor.
                 var ov = document.getElementById('widgetOppActResultado');
                 if (ov) ov.style.display = 'none';
@@ -3501,16 +3510,15 @@ matarían los bindings posteriores del mismo try-block. El markup original
         window.woCompletarActividad = function () {
             var csrf = document.querySelector('[name=csrfmiddlewaretoken]') ? document.querySelector('[name=csrfmiddlewaretoken]').value : '';
 
-            // Caso 2: actividad genérica del calendario (no tarea-opp).
-            // Cuando el modal fue abierto desde el calendario para una
-            // Actividad sin TareaOportunidad ligada, _woCurrentViewingTaskId
-            // queda en null. En lugar de completar directo, abrimos el
-            // diálogo de Resultado donde el usuario captura texto/estatus/archivos.
-            if (!_woCurrentViewingTaskId && window._woCurrentViewingActividadId) {
-                woActResAbrir(window._woCurrentViewingActividadId);
-                return;
-            }
+            // SIEMPRE pedir el resultado (texto/estatus/imagen): se abre el diálogo
+            // de Resultado y, al guardar, el backend completa la actividad Y la
+            // TareaOportunidad vinculada, y postea el resultado en la CONVERSACIÓN
+            // del expediente. Antes el caso ligado a oportunidad se completaba
+            // directo sin pedir constancia; ahora también la pide, como el calendario.
+            var _actId = window._woCurrentViewingActividadId || window._woCurrentViewingActCalId;
+            if (_actId) { woActResAbrir(_actId); return; }
 
+            // Fallback: sin actividad de calendario ligada -> completar la tarea-opp directo.
             if (!_woCurrentViewingTaskId) return;
 
             fetch('/app/api/tarea-oportunidad/' + _woCurrentViewingTaskId + '/', {
