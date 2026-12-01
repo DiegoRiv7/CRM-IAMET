@@ -3434,6 +3434,13 @@ matarían los bindings posteriores del mismo try-block. El markup original
                 if (_oppRef && typeof woCargarNotas === 'function') {
                     setTimeout(function () { try { woCargarNotas(_oppRef); } catch (e) {} }, 350);
                 }
+                // La ventana real de la oportunidad es el widget v2; su feed de
+                // Conversación lo carga loadConversacion, NO woCargarNotas (ese
+                // apunta al stub oculto). Refrescarlo hace que el resultado recién
+                // posteado aparezca al instante al cerrar la actividad, sin recargar.
+                if (window.OppWidgetV2 && typeof window.OppWidgetV2.refreshConversacion === 'function') {
+                    setTimeout(function () { try { window.OppWidgetV2.refreshConversacion(_oppRef); } catch (e) {} }, 350);
+                }
                 // Cerrar diálogo y visor.
                 var ov = document.getElementById('widgetOppActResultado');
                 if (ov) ov.style.display = 'none';
