@@ -613,6 +613,16 @@
                 // Fallback: pill simple si el formato no incluye separadores —
                 return '<a href="#" data-asist-opp="' + oppMatch[1] + '" class="asist-link asist-link--opp">' + label + '</a>';
             }
+            // Deeplink a una TAREA de oportunidad: abre su modal (no la opp).
+            var tareaMatch = url.match(/^tarea:(\d+)$/);
+            if (tareaMatch) {
+                return '<a href="#" data-asist-tarea="' + tareaMatch[1] + '" class="asist-link asist-link--tarea">' + label + '</a>';
+            }
+            // Deeplink a una ACTIVIDAD de calendario: abre su modal (no la opp).
+            var actMatch = url.match(/^(?:actividad|act):(\d+)$/);
+            if (actMatch) {
+                return '<a href="#" data-asist-actividad="' + actMatch[1] + '" class="asist-link asist-link--actividad">' + label + '</a>';
+            }
             // URLs aceptadas: SOLO mismo dominio o paths relativos del CRM.
             // Cualquier dominio externo (incluso si el modelo lo inventa)
             // queda como texto plano — evita que mande al user a sitios random.
@@ -764,27 +774,49 @@
         return html;
     }
 
-    /* Abrir widget de oportunidad desde el chat. Cerramos el chat primero
-       (z-index 10400) para que la oportunidad quede VISIBLE encima sin
-       competir con el overlay del asistente. El user puede reabrir el chat
-       desde el logo del sidebar. */
+    /* Abrir widget de oportunidad desde el chat, ENCIMA del asistente.
+       Ya NO cerramos el chat: el stack manager (widget_stack.js) sube el
+       modal recién abierto por encima del asistente según el orden de
+       apertura, y al cerrarlo el asistente reaparece debajo. Así el user
+       abre, ve y cierra muchos registros sin tener que reabrir la IA desde
+       el logo del sidebar. */
     function openOpportunityFromChat(oppId) {
-        closeAsistente();
-        // Pequeño delay para que el overlay termine su transición antes de
-        // abrir el siguiente (evita "flash" visual de ambos abiertos).
-        setTimeout(function () {
-            if (typeof window.openDetalle === 'function') {
-                window.openDetalle(oppId);
-            } else if (typeof window.woAbrirDetalle === 'function') {
-                window.woAbrirDetalle(oppId);
-            } else if (typeof window.abrirOportunidad === 'function') {
-                window.abrirOportunidad(oppId);
-            } else {
-                window.location.href = '/app/todos/?tab=crm&open_proyecto=' + oppId;
-            }
-        }, 80);
+        if (typeof window.openDetalle === 'function') {
+            window.openDetalle(oppId);
+        } else if (typeof window.woAbrirDetalle === 'function') {
+            window.woAbrirDetalle(oppId);
+        } else if (typeof window.abrirOportunidad === 'function') {
+            window.abrirOportunidad(oppId);
+        } else {
+            window.location.href = '/app/todos/?tab=crm&open_proyecto=' + oppId;
+        }
     }
     window.asistenteAbrirOportunidad = openOpportunityFromChat;
+
+    /* Abrir una TAREA de oportunidad desde el chat (su propio modal, NO la
+       oportunidad). Queda encima del asistente por el stack manager. */
+    function openTareaFromChat(tareaId) {
+        if (typeof window.woVerActividad === 'function') {
+            window.woVerActividad(tareaId);
+        } else {
+            window.location.href = '/app/?tab=crm';
+        }
+    }
+    window.asistenteAbrirTarea = openTareaFromChat;
+
+    /* Abrir una ACTIVIDAD de calendario desde el chat (su propio modal, NO
+       la oportunidad). woVerActividadPorId hace fetch y no depende de que el
+       calendario ya esté cargado. Queda encima del asistente. */
+    function openActividadFromChat(actId) {
+        if (typeof window.woVerActividadPorId === 'function') {
+            window.woVerActividadPorId(actId);
+        } else if (typeof window.woVerActividadGenerica === 'function') {
+            window.woVerActividadGenerica(actId);
+        } else {
+            window.location.href = '/app/?tab=calendario';
+        }
+    }
+    window.asistenteAbrirActividad = openActividadFromChat;
 
     /* API pública del renderer — otros módulos (p.ej. el asistente de
        ideas) la reusan para mantener UN SOLO formatter de markdown
@@ -1311,6 +1343,22 @@
                 if (oppId) openOpportunityFromChat(oppId);
                 return;
             }
+            // Link a una TAREA: abre SU modal (no la oportunidad), encima del chat.
+            var tareaLink = e.target.closest('a[data-asist-tarea]');
+            if (tareaLink) {
+                e.preventDefault();
+                var tareaId = parseInt(tareaLink.getAttribute('data-asist-tarea'), 10);
+                if (tareaId) openTareaFromChat(tareaId);
+                return;
+            }
+            // Link a una ACTIVIDAD de calendario: abre SU modal, encima del chat.
+            var actLink = e.target.closest('a[data-asist-actividad]');
+            if (actLink) {
+                e.preventDefault();
+                var actId = parseInt(actLink.getAttribute('data-asist-actividad'), 10);
+                if (actId) openActividadFromChat(actId);
+                return;
+            }
             var opener = e.target.closest('[data-asist-open]');
             if (opener) {
                 e.preventDefault();
@@ -1322,7 +1370,18 @@
         document.addEventListener('keydown', function (e) {
             if (e.key === 'Escape') {
                 var ov = document.getElementById('widgetAsistente');
-                if (ov && ov.style.display !== 'none') closeAsistente();
+                if (!ov || ov.style.display === 'none') return;
+                // Si hay un modal abierto ENCIMA del asistente (tarea,
+                // actividad, oportunidad…), ESC es para ese modal, no para
+                // cerrar el chat que quedó debajo.
+                try {
+                    if (window.crmWidgetStack &&
+                        window.crmWidgetStack.topId() &&
+                        window.crmWidgetStack.topId() !== 'widgetAsistente') {
+                        return;
+                    }
+                } catch (err) { /* noop */ }
+                closeAsistente();
             }
         });
     }
