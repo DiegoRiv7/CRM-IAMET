@@ -2666,6 +2666,18 @@
         openEditCotizacion: openEditCotizacionV2,
         instances: function () { return liveInstances().slice(); },
         focused: function () { return focused; },
+        // Recarga el feed de la Conversación sin recargar la página. Lo usa el
+        // visor de actividades al guardar el resultado: el backend ya posteó el
+        // mensaje "Actividad completada: …" al expediente, así que basta releer
+        // el feed de la(s) instancia(s) de esa oportunidad para que aparezca al
+        // instante. Sin oppId refresca todas las instancias vivas.
+        refreshConversacion: function (oppId) {
+            liveInstances().forEach(function (inst) {
+                if (!oppId || String(inst.oppId) === String(oppId)) {
+                    try { loadConversacion(inst); } catch (e) { }
+                }
+            });
+        },
         close: function (oppId) {
             var inst = liveInstances().find(function (i) { return i.oppId === oppId; });
             if (inst) close(inst, true);

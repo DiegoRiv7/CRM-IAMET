@@ -347,7 +347,21 @@ body:not([data-theme="temporada"]):not([data-theme="sakura"]):not([data-theme="d
    dejaba Actividades apretada. */
 .opp-v4 .wo4-duo { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .opp-v4 .wo4-duo > * { min-width: 0; }
-.opp-v4 .wo4-lista { display: flex; flex-direction: column; }
+/* Con muchas tareas/actividades la lista NO debe crecer sin tope: si lo hace,
+   empuja el cuadro de Conversación hacia abajo y, como el cuerpo recorta el
+   desborde (overflow:hidden), la conversación queda atorada sin poder verse.
+   Cada lista muestra ~6 filas y a partir de ahí scrollea sola, dejando la
+   Conversación siempre a la vista. La barra sale solo al pasar el cursor. */
+.opp-v4 .wo4-lista {
+    display: flex; flex-direction: column;
+    max-height: 190px; overflow-y: auto; overflow-x: hidden;
+    scrollbar-width: thin; scrollbar-color: transparent transparent;
+}
+.opp-v4 .wo4-lista:hover { scrollbar-color: #D1D5DB transparent; }
+.opp-v4 .wo4-lista::-webkit-scrollbar { width: 6px; }
+.opp-v4 .wo4-lista::-webkit-scrollbar-track { background: transparent; }
+.opp-v4 .wo4-lista::-webkit-scrollbar-thumb { background: transparent; border-radius: 20px; }
+.opp-v4 .wo4-lista:hover::-webkit-scrollbar-thumb { background: #D1D5DB; }
 .opp-v4 .wo4-fila {
     display: flex; align-items: center; gap: 9px; padding: 5px 0;
     font-size: .85rem; cursor: pointer;
