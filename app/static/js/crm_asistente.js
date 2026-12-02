@@ -613,10 +613,16 @@
                 // Fallback: pill simple si el formato no incluye separadores —
                 return '<a href="#" data-asist-opp="' + oppMatch[1] + '" class="asist-link asist-link--opp">' + label + '</a>';
             }
-            // Deeplink a una TAREA de oportunidad: abre su modal (no la opp).
-            var tareaMatch = url.match(/^tarea:(\d+)$/);
+            // Deeplink a una TAREA (modelo Tarea): abre su modal (no la opp).
+            var tareaMatch = url.match(/^tarea-crm:(\d+)$/);
             if (tareaMatch) {
                 return '<a href="#" data-asist-tarea="' + tareaMatch[1] + '" class="asist-link asist-link--tarea">' + label + '</a>';
+            }
+            // Deeplink a una ACTIVIDAD de oportunidad (TareaOportunidad).
+            // `tarea:` es el formato viejo, aún en chats guardados.
+            var actOppMatch = url.match(/^(?:actividad-opp|tarea):(\d+)$/);
+            if (actOppMatch) {
+                return '<a href="#" data-asist-actividad-opp="' + actOppMatch[1] + '" class="asist-link asist-link--actividad">' + label + '</a>';
             }
             // Deeplink a una ACTIVIDAD de calendario: abre su modal (no la opp).
             var actMatch = url.match(/^(?:actividad|act):(\d+)$/);
@@ -793,16 +799,25 @@
     }
     window.asistenteAbrirOportunidad = openOpportunityFromChat;
 
-    /* Abrir una TAREA de oportunidad desde el chat (su propio modal, NO la
+    /* Abrir una TAREA (modelo Tarea) desde el chat (su propio modal, NO la
        oportunidad). Queda encima del asistente por el stack manager. */
     function openTareaFromChat(tareaId) {
-        if (typeof window.woVerActividad === 'function') {
-            window.woVerActividad(tareaId);
+        if (typeof window.crmTaskVerDetalle === 'function') {
+            window.crmTaskVerDetalle(tareaId);
         } else {
             window.location.href = '/app/?tab=crm';
         }
     }
     window.asistenteAbrirTarea = openTareaFromChat;
+
+    /* Abrir una ACTIVIDAD de oportunidad (TareaOportunidad) desde el chat. */
+    function openActividadOppFromChat(tareaOppId) {
+        if (typeof window.woVerActividad === 'function') {
+            window.woVerActividad(tareaOppId);
+        } else {
+            window.location.href = '/app/?tab=crm';
+        }
+    }
 
     /* Abrir una ACTIVIDAD de calendario desde el chat (su propio modal, NO
        la oportunidad). woVerActividadPorId hace fetch y no depende de que el
@@ -1349,6 +1364,14 @@
                 e.preventDefault();
                 var tareaId = parseInt(tareaLink.getAttribute('data-asist-tarea'), 10);
                 if (tareaId) openTareaFromChat(tareaId);
+                return;
+            }
+            // Link a una ACTIVIDAD de oportunidad: abre SU modal, encima del chat.
+            var actOppLink = e.target.closest('a[data-asist-actividad-opp]');
+            if (actOppLink) {
+                e.preventDefault();
+                var actOppId = parseInt(actOppLink.getAttribute('data-asist-actividad-opp'), 10);
+                if (actOppId) openActividadOppFromChat(actOppId);
                 return;
             }
             // Link a una ACTIVIDAD de calendario: abre SU modal, encima del chat.

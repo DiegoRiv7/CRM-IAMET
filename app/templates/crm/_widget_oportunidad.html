@@ -2965,6 +2965,7 @@ matarían los bindings posteriores del mismo try-block. El markup original
         window.woResetCurrentViewingTask = function () {
             _woCurrentViewingTaskId = null;
             _woCurrentViewingTaskFechaLimite = null;
+            window._woCurrentViewingActCalId = null;
         };
 
         window.woToggleFechaEdit = function () {
@@ -3114,6 +3115,11 @@ matarían los bindings posteriores del mismo try-block. El markup original
             window._woCurrentViewingActividadId = null;
             window._woCurrentViewingActividadFecha = null;
             window._woCurrentViewingActividadData = null;
+            // Olvidar la actividad anterior y esconder Completar hasta que cargue
+            // ESTA: si tarda o falla, el resultado se guardaba en la anterior.
+            window._woCurrentViewingActCalId = null;
+            var _btnCompletarCarga = document.getElementById('woVerActBtnCompletar');
+            if (_btnCompletarCarga) _btnCompletarCarga.style.display = 'none';
 
             fetch('/app/api/tarea-opp/' + idActividad + '/detalle/')
                 .then(function (r) {
@@ -3123,6 +3129,8 @@ matarían los bindings posteriores del mismo try-block. El markup original
                     return r.json();
                 })
                 .then(function (t) {
+                    // Respuesta tardía: el visor ya muestra otra actividad.
+                    if (_woCurrentViewingTaskId !== idActividad) return;
                     if (t.error) {
                         document.getElementById('woVerActNombre').textContent = t.error;
                         return;
@@ -3130,6 +3138,7 @@ matarían los bindings posteriores del mismo try-block. El markup original
                     // Id de la actividad de calendario ligada: lo usamos para pedir
                     // el resultado al completar (y que el backend lo postee a la conversación).
                     window._woCurrentViewingActCalId = t.actividad_calendario_id || null;
+                    window._woCurrentViewingTaskOppId = t.oportunidad_id || null;
                     document.getElementById('woVerActNombre').textContent = t.titulo || 'Sin título';
 
                     var _fmtDTt=function(d){return d.getDate()+'/'+(d.getMonth()+1)+'/'+d.getFullYear()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');};
@@ -3176,6 +3185,7 @@ matarían los bindings posteriores del mismo try-block. El markup original
                         btnCompletar.style.display = 'inline-flex';
                     }
                 }).catch(function (e) {
+                    if (_woCurrentViewingTaskId !== idActividad) return;
                     document.getElementById('woVerActNombre').textContent = 'Error de conexión';
                     console.error(e);
                 });
@@ -3267,6 +3277,8 @@ matarían los bindings posteriores del mismo try-block. El markup original
 
         // ════════ DIÁLOGO DE RESULTADO DE ACTIVIDAD (Actividad genérica) ════════
         window._woActResActId = null;       // Actividad en curso de completar
+        window._woActResTareaOppId = null;  // ...o actividad de oportunidad SIN evento de calendario
+        window._woActResOppId = null;       // oportunidad de esa actividad
         window._woActResUploading = 0;      // nº de subidas en vuelo
         window._woActResArchivos = [];      // archivos ya subidos {id,nombre,url,...}
 
@@ -3281,6 +3293,8 @@ matarían los bindings posteriores del mismo try-block. El markup original
         // abrir el diálogo por otra vía no arrastre el prospecto anterior.
         window.woActResAbrir = function (actId, prospectoId) {
             window._woActResActId = actId;
+            window._woActResTareaOppId = null;
+            window._woActResOppId = null;
             window._woActResProspectoId = prospectoId || null;
             window._woActResArchivos = [];
             window._woActResUploading = 0;
@@ -3298,6 +3312,14 @@ matarían los bindings posteriores del mismo try-block. El markup original
             if (inp) inp.value = '';
             var ov = document.getElementById('widgetOppActResultado');
             if (ov) ov.style.display = 'flex';
+        };
+
+        // Actividad de oportunidad SIN evento de calendario: mismo diálogo, pero
+        // los archivos se guardan en memoria y viajan junto con el resultado.
+        window.woActResAbrirTareaOpp = function (tareaOppId) {
+            woActResAbrir(null);
+            window._woActResTareaOppId = tareaOppId;
+            window._woActResOppId = window._woCurrentViewingTaskOppId || null;
         };
 
         window.woActResCerrar = function () {
@@ -3341,6 +3363,15 @@ matarían los bindings posteriores del mismo try-block. El markup original
         }
 
         function woActResUploadOne(file) {
+            if (window._woActResTareaOppId) {
+                window._woActResArchivos.push(file);
+                woActResRenderArchivo({
+                    nombre: file.name,
+                    tipo_archivo: (file.type || '').indexOf('image/') === 0 ? 'imagen' : 'otro',
+                    url: (file.type || '').indexOf('image/') === 0 ? URL.createObjectURL(file) : ''
+                });
+                return;
+            }
             if (!window._woActResActId) return;
             var pendingEl = woActResAddPending(file.name);
             window._woActResUploading++;
@@ -3376,8 +3407,10 @@ matarían los bindings posteriores del mismo try-block. El markup original
         };
 
         window.woActResGuardar = function () {
-            if (!window._woActResActId) return;
+            if (!window._woActResActId && !window._woActResTareaOppId) return;
             var actId = window._woActResActId;
+            var tareaOppId = window._woActResTareaOppId;
+            var tareaOppOppId = window._woActResOppId;
             var btn = document.getElementById('woActResGuardarBtn');
             var estatus = document.getElementById('woActResEstatus');
             var texto = document.getElementById('woActResTexto');
@@ -3406,11 +3439,25 @@ matarían los bindings posteriores del mismo try-block. El markup original
                 resultado: texto ? texto.value : '',
                 resultado_estatus: estatus ? estatus.value : ''
             };
-            fetch('/app/api/actividades/' + actId + '/', {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': woActResCsrf() },
-                body: JSON.stringify(payload)
-            }).then(function (r) { return r.json(); }).then(function (res) {
+            var peticion;
+            if (tareaOppId) {
+                var fd = new FormData();
+                fd.append('resultado', payload.resultado);
+                fd.append('resultado_estatus', payload.resultado_estatus);
+                window._woActResArchivos.forEach(function (f) { fd.append('archivos', f, f.name); });
+                peticion = fetch('/app/api/v2/tarea-opp/' + tareaOppId + '/completar/', {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': woActResCsrf() },
+                    body: fd
+                });
+            } else {
+                peticion = fetch('/app/api/actividades/' + actId + '/', {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': woActResCsrf() },
+                    body: JSON.stringify(payload)
+                });
+            }
+            peticion.then(function (r) { return r.json(); }).then(function (res) {
                 if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
                 if (res && res.error) {
                     // El servidor tambien exige la constancia: si rechaza, se
@@ -3430,7 +3477,7 @@ matarían los bindings posteriores del mismo try-block. El markup original
                 if (typeof calGlobalRefetch === 'function') setTimeout(calGlobalRefetch, 200);
                 // Refrescar la conversación del expediente para que aparezca el
                 // resultado recién posteado por el backend.
-                var _oppRef = window._woCurrentOppId || (typeof _woCurrentOppId !== 'undefined' ? _woCurrentOppId : null);
+                var _oppRef = tareaOppOppId || window._woCurrentOppId || (typeof _woCurrentOppId !== 'undefined' ? _woCurrentOppId : null);
                 if (_oppRef && typeof woCargarNotas === 'function') {
                     setTimeout(function () { try { woCargarNotas(_oppRef); } catch (e) {} }, 350);
                 }
@@ -3446,20 +3493,27 @@ matarían los bindings posteriores del mismo try-block. El markup original
                 if (ov) ov.style.display = 'none';
                 var visor = document.getElementById('widgetOppVerActividad');
                 if (visor) visor.style.display = 'none';
+                if (tareaOppId) woTareaOppRefrescarTrasCompletar(tareaOppId, tareaOppOppId);
                 // Si venía de una actividad de prospección, se abre el prospecto
                 // para agendar la siguiente — es el cierre de ese ciclo y por eso
                 // manda sobre la oportunidad.
                 if (window._woActResProspectoId && typeof abrirWidgetProspecto === 'function') {
                     var _pid = window._woActResProspectoId;
                     setTimeout(function () { abrirWidgetProspecto(_pid); }, 300);
-                } else if (window._calCurrentOppId && typeof window.openDetalle === 'function') {
+                } else if (!tareaOppId && window._calCurrentOppId && typeof window.openDetalle === 'function') {
                     // Si hay oportunidad ligada, abrirla para agendar la próxima actividad.
                     window.openDetalle(window._calCurrentOppId);
                 }
                 window._woActResProspectoId = null;
                 window._woActResActId = null;
+                window._woActResTareaOppId = null;
+                window._woActResOppId = null;
             }).catch(function (err) {
                 if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
+                if (aviso) {
+                    aviso.textContent = 'No se pudo guardar. Inténtalo de nuevo.';
+                    aviso.style.display = '';
+                }
                 console.error(err);
             });
         };
@@ -3515,8 +3569,6 @@ matarían los bindings posteriores del mismo try-block. El markup original
         // ════════════════════════════════════════════════════════════════════
 
         window.woCompletarActividad = function () {
-            var csrf = document.querySelector('[name=csrfmiddlewaretoken]') ? document.querySelector('[name=csrfmiddlewaretoken]').value : '';
-
             // SIEMPRE pedir el resultado (texto/estatus/imagen): se abre el diálogo
             // de Resultado y, al guardar, el backend completa la actividad Y la
             // TareaOportunidad vinculada, y postea el resultado en la CONVERSACIÓN
@@ -3525,92 +3577,35 @@ matarían los bindings posteriores del mismo try-block. El markup original
             var _actId = window._woCurrentViewingActividadId || window._woCurrentViewingActCalId;
             if (_actId) { woActResAbrir(_actId); return; }
 
-            // Fallback: sin actividad de calendario ligada -> completar la tarea-opp directo.
-            if (!_woCurrentViewingTaskId) return;
-
-            fetch('/app/api/tarea-oportunidad/' + _woCurrentViewingTaskId + '/', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-                body: JSON.stringify({ estado: 'completada' })
-            }).then(function (r) { return r.json(); }).then(function (res) {
-                if (res.success || !res.error) {
-                    // Actualizar UI del widget
-                    var badge = document.getElementById('woVerActEstadoBadge');
-                    badge.innerHTML = '<svg width="14" height="14" fill="none" stroke="#34C759" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg> Completada';
-                    badge.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:20px;font-size:0.8rem;font-weight:600;background:rgba(52,199,89,0.1);color:#34C759;';
-                    document.getElementById('woVerActBtnCompletar').style.display = 'none';
-                    // Refrescar actividad reciente y lista de tareas sin recargar
-                    if (_woCurrentOppId && typeof woCargarActividadReciente === 'function') woCargarActividadReciente(_woCurrentOppId);
-                    if (typeof window.recargarTareasCRM === 'function') window.recargarTareasCRM();
-                    // Refrescar calendario si esta abierto (delay para que BD procese)
-                    setTimeout(function() {
-                        if (typeof calGlobalRefetch === 'function') calGlobalRefetch();
-                    }, 300);
-                    // Actualizar tarjeta en vista cards del CRM
-                    if (_woCurrentOppId) {
-                        var actBar = document.querySelector('.card-act-bar[data-opp-act="' + _woCurrentOppId + '"]');
-                        if (actBar) {
-                            actBar.style.background = '#F9FAFB';
-                            actBar.style.borderColor = '#E5E7EB';
-                            actBar.onmouseover = function(){ this.style.background='#F3F4F6'; };
-                            actBar.onmouseout = function(){ this.style.background='#F9FAFB'; };
-                            var actText = actBar.querySelector('.card-act-text');
-                            if (actText) { actText.textContent = 'Sin actividad programada'; actText.style.color = '#9CA3AF'; actText.style.fontWeight = '500'; }
-                            var actSvg = actBar.querySelector('svg');
-                            if (actSvg) actSvg.setAttribute('stroke', '#9CA3AF');
-                        }
-                    }
-
-                    // Poner mensaje de completado en la conversación
-                    if (_woCurrentOppId) {
-                        var tituloAct = document.getElementById('woVerActNombre').textContent;
-                        var fd = new FormData();
-                        fd.append('texto', '[ACT_COMPLETADA:' + _woCurrentViewingTaskId + ']' + tituloAct);
-                        fetch('/app/api/oportunidad/' + _woCurrentOppId + '/chat/', {
-                            method: 'POST',
-                            headers: { 'X-CSRFToken': csrf },
-                            body: fd
-                        }).then(function () {
-                            woCargarNotas(_woCurrentOppId);
-                            // Marcar notificaciones de esta actividad como leidas
-                            try {
-                                fetch('/app/api/marcar-todas-notificaciones-leidas/', {
-                                    method: 'POST',
-                                    headers: { 'X-CSRFToken': csrf, 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ 'tarea_opp_id': _woCurrentViewingTaskId })
-                                }).then(function () { if (typeof notifLoad === 'function') notifLoad(); });
-                            } catch (ex) { }
-                            // Refresh banner
-                            if (typeof woAbrirGestorConversacion === 'function') {
-                                var banner = document.getElementById('woConvActividadesBanner');
-                                if (banner) {
-                                    fetch('/app/api/actividades/?oportunidad_id=' + _woCurrentOppId)
-                                        .then(function (r) { return r.json(); })
-                                        .then(function (res2) {
-                                            var acts2 = (res2.events || res2.actividades || []).filter(function (a) {
-                                                return a.estado !== 'completada';
-                                            });
-                                            if (acts2.length > 0) {
-                                                var html = '';
-                                                acts2.forEach(function (a) {
-                                                    html += '<span onclick="woVerActividad(' + a.id + ')" style="background:#F2F2F7;border:1px solid #E5E5EA;border-radius:20px;padding:3px 10px;font-size:0.7rem;font-weight:600;color:#1D1D1F;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background 0.15s;" onmouseenter="this.style.background=\'#E5E5EA\'" onmouseleave="this.style.background=\'#F2F2F7\'" title="' + woEscape(a.title) + '">' +
-                                                        '<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#0052D4;margin-right:5px;vertical-align:middle;"></span>' +
-                                                        woEscape(a.title) + '</span>';
-                                                });
-                                                banner.innerHTML = html;
-                                            } else {
-                                                banner.innerHTML = '';
-                                            }
-                                        });
-                                }
-                            }
-                        });
-                    }
-                } else {
-                    woDialogConfirm('Error', res.error || 'No se pudo completar', null, null, true);
-                }
-            }).catch(console.error);
+            // Sin evento de calendario ligado: mismo diálogo. El resultado va
+            // directo a la Conversación (endpoint v2), porque no hay Actividad
+            // donde guardarlo.
+            if (_woCurrentViewingTaskId) woActResAbrirTareaOpp(_woCurrentViewingTaskId);
         };
+
+        // Refrescos tras completar una actividad SIN evento de calendario.
+        function woTareaOppRefrescarTrasCompletar(taskId, oppId) {
+            if (oppId && typeof woCargarActividadReciente === 'function') woCargarActividadReciente(oppId);
+            if (typeof window.recargarTareasCRM === 'function') window.recargarTareasCRM();
+            // Actualizar tarjeta en vista cards del CRM
+            var actBar = oppId ? document.querySelector('.card-act-bar[data-opp-act="' + oppId + '"]') : null;
+            if (actBar) {
+                actBar.style.background = '#F9FAFB';
+                actBar.style.borderColor = '#E5E7EB';
+                actBar.onmouseover = function(){ this.style.background='#F3F4F6'; };
+                actBar.onmouseout = function(){ this.style.background='#F9FAFB'; };
+                var actText = actBar.querySelector('.card-act-text');
+                if (actText) { actText.textContent = 'Sin actividad programada'; actText.style.color = '#9CA3AF'; actText.style.fontWeight = '500'; }
+                var actSvg = actBar.querySelector('svg');
+                if (actSvg) actSvg.setAttribute('stroke', '#9CA3AF');
+            }
+            // Marcar notificaciones de esta actividad como leidas
+            fetch('/app/api/marcar-todas-notificaciones-leidas/', {
+                method: 'POST',
+                headers: { 'X-CSRFToken': woActResCsrf(), 'Content-Type': 'application/json' },
+                body: JSON.stringify({ 'tarea_opp_id': taskId })
+            }).then(function () { if (typeof notifLoad === 'function') notifLoad(); }).catch(console.error);
+        }
 
         window.woGuardarPO = function (input) {
             if (!_woCurrentOppId) return;
