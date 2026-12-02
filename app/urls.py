@@ -25,6 +25,7 @@ from . import views_leads_web
 from . import views_asistente_oportunidades
 from . import views_asistente_calendario
 from . import views_sync
+from .views_v2 import crm_v2 as views_v2_crm
 from .views_v2 import proyectos_v2 as views_v2_proyectos
 from .views_v2 import marcas_v2 as views_v2_marcas
 from .views_v2 import proveedores_v2 as views_v2_proveedores
@@ -136,6 +137,7 @@ urlpatterns = [
     path('api/tarea-oportunidad/<int:tarea_id>/', views.api_tarea_oportunidad_detail, name='api_tarea_oportunidad_detail'),
     path('api/todas-tareas-oportunidad/', views.api_todas_tareas_opp, name='api_todas_tareas_opp'),
     path('api/tarea-opp/<int:tarea_id>/detalle/', views.api_tarea_opp_detalle, name='api_tarea_opp_detalle'),
+    path('api/v2/tarea-opp/<int:tarea_id>/completar/', views_v2_crm.api_tarea_opp_completar, name='api_tarea_opp_completar'),
     path('api/tarea-opp/<int:tarea_id>/historial/', views.api_tarea_opp_historial, name='api_tarea_opp_historial'),
     path('api/tarea-opp/<int:tarea_id>/comentarios/', views.api_tarea_opp_comentarios, name='api_tarea_opp_comentarios'),
     path('api/tarea-opp/<int:tarea_id>/comentarios/<int:comentario_id>/', views.api_tarea_opp_comentario_detail, name='api_tarea_opp_comentario_detail'),

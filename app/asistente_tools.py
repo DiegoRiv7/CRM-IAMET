@@ -23,7 +23,7 @@ from django.db.models import Count, Sum, Q, F
 from django.utils import timezone
 
 from .models import (
-    Cliente, TodoItem, Cotizacion, Actividad, TareaOportunidad,
+    Cliente, TodoItem, Cotizacion, Actividad, Tarea, TareaOportunidad,
     UserProfile, ArchivoFacturacion, ArchivoCobrado,
 )
 from .views_utils import is_supervisor
@@ -1061,7 +1061,8 @@ def _tool_clientes_de_vendedor(args: dict, user: User) -> dict:
 # 11. Actividades pendientes (calendario + tareas)
 def _tool_actividades_pendientes(args: dict, user: User) -> dict:
     """Actividades no completadas del usuario actual o de un vendedor específico
-    (solo supervisores). Las agrupa en: vencidas, hoy, esta_semana, proximas."""
+    (solo supervisores). Las agrupa en: vencidas, hoy, esta_semana, proximas,
+    sin_fecha."""
     target = user
     vendedor = (args.get('vendedor_username') or '').strip()
     if vendedor:
@@ -1083,9 +1084,10 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
     hoy_fin = hoy_inicio + timedelta(days=1)
     semana_fin = hoy_inicio + timedelta(days=7)
 
-    # Filtro por tipo: "tarea" = SOLO TareaOportunidad; "actividad" = SOLO
-    # Actividad de calendario; vacío/"todas" = ambas. Respeta la palabra
-    # EXACTA del usuario (pidió "tareas" → no mezclar actividades).
+    # Filtro por tipo, con los MISMOS nombres que ve el usuario en pantalla:
+    # "tarea" = modelo Tarea (columna Tareas); "actividad" = Actividad de
+    # calendario + TareaOportunidad (columna Actividades de la oportunidad, a
+    # pesar del nombre del modelo); vacío/"todas" = ambas.
     tipo_filtro = (args.get('tipo') or '').strip().lower()
     if tipo_filtro in ('tarea', 'tareas'):
         tipo_filtro = 'tarea'
@@ -1101,14 +1103,25 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
         acts = Actividad.objects.filter(
             Q(creado_por=target) | Q(participantes=target)
         ).filter(completada=False).distinct()
+        acts = list(acts)
 
-    # Tareas de oportunidad — solo si no se pidió exclusivamente actividades.
+    # Actividades de oportunidad. Las que tienen evento de calendario ya
+    # listado arriba se omiten para no salir dos veces.
+    acts_opp = []
+    if tipo_filtro != 'tarea':
+        ids_listados = {a.id for a in acts}
+        acts_opp = [
+            t for t in TareaOportunidad.objects.filter(
+                responsable=target, estado='pendiente', fecha_limite__isnull=False,
+            ) if t.actividad_calendario_id not in ids_listados
+        ]
+
+    # Tareas — solo si no se pidió exclusivamente actividades.
     if tipo_filtro == 'actividad':
-        tareas = TareaOportunidad.objects.none()
+        tareas = Tarea.objects.none()
     else:
-        tareas = TareaOportunidad.objects.filter(
-            responsable=target, estado='pendiente', fecha_limite__isnull=False,
-        )
+        tareas = Tarea.objects.filter(asignado_a=target).exclude(
+            estado__in=['completada', 'cancelada'])
 
     def _act_to_row(a):
         return {
@@ -1123,6 +1136,17 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'deeplink': f'actividad:{a.id}',
         }
 
+    def _act_opp_to_row(t):
+        return {
+            'tipo': 'actividad',
+            'id': t.id,
+            'titulo': t.titulo,
+            'fecha': t.fecha_limite.isoformat(),
+            'fecha_legible': t.fecha_limite.strftime('%Y-%m-%d %H:%M'),
+            'oportunidad_id': t.oportunidad_id,
+            'deeplink': f'actividad-opp:{t.id}',
+        }
+
     def _tarea_to_row(t):
         return {
             'tipo': 'tarea',
@@ -1132,14 +1156,16 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'fecha_legible': t.fecha_limite.strftime('%Y-%m-%d %H:%M') if t.fecha_limite else '—',
             'oportunidad_id': t.oportunidad_id,
             # Deeplink LISTO para el chip clickable: abre ESTA tarea (no la
-            # oportunidad). El modelo lo copia tal cual.
-            'deeplink': f'tarea:{t.id}',
+            # oportunidad). El modelo lo copia tal cual. No se reusa `tarea:`
+            # porque en los chats ya guardados apunta a TareaOportunidad.
+            'deeplink': f'tarea-crm:{t.id}',
         }
 
     vencidas = []
     hoy = []
     esta_semana = []
     proximas = []
+    sin_fecha = []
 
     for a in acts:
         row = _act_to_row(a)
@@ -1154,9 +1180,12 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
         else:
             proximas.append(row)
 
-    for t in tareas:
-        row = _tarea_to_row(t)
-        if t.fecha_limite < hoy_inicio:
+    filas_con_limite = [(t, _act_opp_to_row(t)) for t in acts_opp]
+    filas_con_limite += [(t, _tarea_to_row(t)) for t in tareas]
+    for t, row in filas_con_limite:
+        if t.fecha_limite is None:
+            sin_fecha.append(row)
+        elif t.fecha_limite < hoy_inicio:
             vencidas.append(row)
         elif t.fecha_limite < hoy_fin:
             hoy.append(row)
@@ -1176,11 +1205,13 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'hoy': len(hoy),
             'esta_semana': len(esta_semana),
             'proximas': len(proximas),
+            'sin_fecha': len(sin_fecha),
         },
         'vencidas': vencidas[:30],
         'hoy': hoy[:30],
         'esta_semana': esta_semana[:30],
         'proximas': proximas[:20],
+        'sin_fecha': sin_fecha[:20],
     }
 
 
@@ -1980,10 +2011,10 @@ TOOL_SCHEMAS: list[dict] = [
             'name': 'actividades_pendientes',
             'description': (
                 'Pendientes (no completados) del usuario, agrupados en vencidas / '
-                'hoy / esta_semana / proximas. Incluye DOS cosas distintas: '
-                'TAREAS de oportunidad (TareaOportunidad) y ACTIVIDADES de '
-                'calendario (Actividad). Usa el parámetro `tipo` para respetar la '
-                'palabra EXACTA del usuario: "tareas" → solo tareas; '
+                'hoy / esta_semana / proximas / sin_fecha. Incluye DOS cosas '
+                'distintas: TAREAS (la sección Tareas del CRM) y ACTIVIDADES '
+                '(las del calendario y las agendadas en oportunidades). '
+                'Usa el parámetro `tipo` para respetar la palabra EXACTA del usuario: "tareas" → solo tareas; '
                 '"actividades" → solo actividades; "pendientes/agenda/qué tengo" '
                 '→ ambas. Acepta vendedor_username opcional (solo supervisores).'
             ),
@@ -1998,9 +2029,9 @@ TOOL_SCHEMAS: list[dict] = [
                         'type': 'string',
                         'enum': ['tarea', 'actividad', 'todas'],
                         'description': (
-                            'Filtra el tipo de pendiente. "tarea" = SOLO tareas '
-                            'de oportunidad; "actividad" = SOLO actividades de '
-                            'calendario; "todas" (default) = ambas. OBLIGATORIO '
+                            'Filtra el tipo de pendiente. "tarea" = SOLO tareas; '
+                            '"actividad" = SOLO actividades (calendario y '
+                            'oportunidades); "todas" (default) = ambas. OBLIGATORIO '
                             'respetar la palabra del usuario: si dice "tareas" '
                             'pasa "tarea", si dice "actividades" pasa "actividad".'
                         ),
