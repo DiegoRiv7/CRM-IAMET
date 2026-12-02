@@ -1,6 +1,12 @@
 /* conversaciones.css — sección Conversaciones (?tab=conversaciones). Prefijo cvz-.
    Superficie blanca propia, para leerse igual sobre cualquier tema. */
-.cvz { height: 100vh; padding: 20px 0; box-sizing: border-box; display: flex; flex-shrink: 0; margin-bottom: -24px;
+/* La sección cabe exacta en la pantalla: base.css le deja 80px al final al
+   body y crm-main 24px, y eso hacía scrollear la página. Solo scrollean la
+   lista y los mensajes. */
+body:has(#convSection) { overflow: hidden; padding-bottom: 0 !important; }
+body:has(#convSection) .crm-page-sidebar { overflow: hidden; }
+body:has(#convSection) .crm-main { height: 100vh; overflow: hidden; padding-bottom: 0; }
+.cvz { height: 100vh; padding: 20px 0; box-sizing: border-box; display: flex; flex-shrink: 0;
     --cvz-azul: #0052D4; --cvz-tinta: #111827; --cvz-gris: #5B6472; --cvz-linea: #E5E8EC; --cvz-panel: #F3F5F8; }
 .cvz [hidden] { display: none !important; }
 .cvz button { font: inherit; }
@@ -98,5 +104,5 @@
 }
 @media (max-width: 768px) {
     /* La barra lateral es una barra fija de 64px abajo. */
-    .cvz { height: calc(100dvh - 64px); margin-bottom: 0; }
+    .cvz { height: calc(100dvh - 64px); }
 }
