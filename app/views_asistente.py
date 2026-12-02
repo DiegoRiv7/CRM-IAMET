@@ -20,6 +20,7 @@ from typing import Any
 from django.contrib.auth.decorators import login_required
 from django.db.models import Q
 from django.http import JsonResponse
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from .models import (
@@ -79,7 +80,6 @@ def _user_context_block(user) -> str:
     (saludar por nombre, conocer rol, saber su carga actual).
     """
     from .models import TodoItem, UserProfile
-    from django.utils import timezone
     from .views_utils import is_supervisor as _is_sup
 
     full = user.get_full_name() or user.username
@@ -105,7 +105,7 @@ def _user_context_block(user) -> str:
     except Exception:
         opp_activas = '?'
     # Fecha actual
-    now = timezone.now()
+    now = timezone.localtime()
     meses_es = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
                 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
     fecha_str = f'{meses_es[now.month]} {now.year}'
@@ -653,7 +653,7 @@ def api_asistente_reporte_xlsx(request):
         ws.cell(row=row_idx, column=10, value=opp.tipo_negociacion or '')
         ws.cell(row=row_idx, column=11, value=opp.mes_cierre or '')
         ws.cell(row=row_idx, column=12, value=opp.anio_cierre or '')
-        ws.cell(row=row_idx, column=13, value=opp.fecha_creacion.strftime('%Y-%m-%d') if opp.fecha_creacion else '')
+        ws.cell(row=row_idx, column=13, value=timezone.localtime(opp.fecha_creacion).strftime('%Y-%m-%d') if opp.fecha_creacion else '')
         ws.cell(row=row_idx, column=14, value=opp.po_number or '')
         ws.cell(row=row_idx, column=15, value=opp.factura_numero or '')
 

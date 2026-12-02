@@ -232,7 +232,7 @@ def _tool_clientes_sin_atender(args: dict, user: User) -> dict:
     limite = int(args.get('limite') or 20)
     limite = max(1, min(limite, 100))
 
-    desde = timezone.now() - timedelta(days=meses * 30)
+    desde = timezone.localtime() - timedelta(days=meses * 30)
     visible_ids = _visible_user_ids(user)
 
     # Solo clientes ASIGNADOS a un vendedor visible (no clientes huérfanos
@@ -272,8 +272,8 @@ def _tool_clientes_sin_atender(args: dict, user: User) -> dict:
             'monto_historico_ganado_mxn': _to_money(total_hist),
             'ultimo_cierre_titulo': ult_ganada.oportunidad if ult_ganada else None,
             'ultimo_cierre_monto_mxn': _to_money(ult_ganada.monto) if ult_ganada else None,
-            'ultimo_cierre_fecha': ult_ganada.fecha_actualizacion.strftime('%Y-%m-%d') if (ult_ganada and ult_ganada.fecha_actualizacion) else None,
-            'ultima_opp_fecha': ult_cualquier.fecha_creacion.strftime('%Y-%m-%d') if (ult_cualquier and ult_cualquier.fecha_creacion) else None,
+            'ultimo_cierre_fecha': timezone.localtime(ult_ganada.fecha_actualizacion).strftime('%Y-%m-%d') if (ult_ganada and ult_ganada.fecha_actualizacion) else None,
+            'ultima_opp_fecha': timezone.localtime(ult_cualquier.fecha_creacion).strftime('%Y-%m-%d') if (ult_cualquier and ult_cualquier.fecha_creacion) else None,
         })
 
     items.sort(key=lambda r: r['monto_historico_ganado_mxn'], reverse=True)
@@ -329,7 +329,7 @@ def _tool_ranking_vendedores(args: dict, user: User) -> dict:
     if orden not in ('top', 'bottom'):
         orden = 'top'
 
-    desde = timezone.now() - timedelta(days=periodo_meses * 30)
+    desde = timezone.localtime() - timedelta(days=periodo_meses * 30)
 
     if metrica == 'oportunidades_creadas':
         qs = (
@@ -377,7 +377,7 @@ def _tool_ranking_vendedores(args: dict, user: User) -> dict:
 def _tool_resumen_empresa(args: dict, user: User) -> dict:
     """KPIs del periodo (dashboard del CRM): cotizado, facturado, cobrado,
     pipeline, oportunidades nuevas / ganadas / perdidas."""
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     mes = int(args.get('mes') or ahora.month)
     anio = int(args.get('anio') or ahora.year)
     mes = max(1, min(mes, 12))
@@ -485,7 +485,7 @@ def _tool_top_oportunidades_prometedoras(args: dict, user: User) -> dict:
     limite = int(args.get('limite') or 10)
     limite = max(1, min(limite, 30))
 
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     todos = bool(args.get('todos_los_meses'))
     mes = args.get('mes')
     anio = args.get('anio')
@@ -513,7 +513,7 @@ def _tool_top_oportunidades_prometedoras(args: dict, user: User) -> dict:
     qs = qs.select_related('cliente', 'usuario').order_by('-monto')[:limite * 3]
 
     items = []
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     for opp in qs:
         ult_act = Actividad.objects.filter(oportunidad=opp).order_by('-fecha_inicio').first()
         dias_desde_ult = None
@@ -566,7 +566,7 @@ def _tool_forecast_cierre(args: dict, user: User) -> dict:
         - rango_meses (int): cuántos meses adelante incluir desde el mes
           base (default 2 = mes actual + siguiente).
     """
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     rango = int(args.get('rango_meses') or 2)
     rango = max(1, min(rango, 12))
 
@@ -736,9 +736,9 @@ def _tool_oportunidades_por_vendedor(args: dict, user: User) -> dict:
         except Exception:
             hasta = None
     if not desde:
-        desde = timezone.now() - timedelta(days=365)
+        desde = timezone.localtime() - timedelta(days=365)
     if not hasta:
-        hasta = timezone.now()
+        hasta = timezone.localtime()
 
     limite = int(args.get('limite') or 200)
     limite = max(1, min(limite, 500))
@@ -759,7 +759,7 @@ def _tool_oportunidades_por_vendedor(args: dict, user: User) -> dict:
             'etapa': opp.etapa_corta or opp.etapa_completa or '—',
             'producto': opp.producto or '—',
             'probabilidad_pct': opp.probabilidad_cierre or 0,
-            'fecha_creacion': opp.fecha_creacion.strftime('%Y-%m-%d') if opp.fecha_creacion else '—',
+            'fecha_creacion': timezone.localtime(opp.fecha_creacion).strftime('%Y-%m-%d') if opp.fecha_creacion else '—',
         })
 
     return {
@@ -809,8 +809,8 @@ def _tool_detalle_oportunidad(args: dict, user: User) -> dict:
         'comentarios': (opp.comentarios or '')[:500],
         'po_number': opp.po_number or '',
         'factura_numero': opp.factura_numero or '',
-        'fecha_creacion': opp.fecha_creacion.strftime('%Y-%m-%d') if opp.fecha_creacion else '—',
-        'fecha_actualizacion': opp.fecha_actualizacion.strftime('%Y-%m-%d') if opp.fecha_actualizacion else '—',
+        'fecha_creacion': timezone.localtime(opp.fecha_creacion).strftime('%Y-%m-%d') if opp.fecha_creacion else '—',
+        'fecha_actualizacion': timezone.localtime(opp.fecha_actualizacion).strftime('%Y-%m-%d') if opp.fecha_actualizacion else '—',
     }
 
 
@@ -849,7 +849,7 @@ def _tool_detalle_vendedor(args: dict, user: User) -> dict:
     if not es_sup and target.id != user.id:
         return {'error': 'Solo puedes consultar tu propio rendimiento, no el de otros vendedores.'}
 
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     inicio_mes = timezone.make_aware(
         timezone.datetime(ahora.year, ahora.month, 1)
     ) if hasattr(timezone, 'datetime') else None
@@ -909,7 +909,7 @@ def _tool_detalle_vendedor(args: dict, user: User) -> dict:
 def _tool_oportunidades_por_periodo(args: dict, user: User) -> dict:
     """Lista las oportunidades CREADAS en un periodo, opcionalmente filtradas
     por etapa, monto mínimo, o producto. Respeta permisos de visibilidad."""
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     mes = int(args.get('mes') or ahora.month)
     anio = int(args.get('anio') or ahora.year)
     mes = max(1, min(mes, 12))
@@ -950,7 +950,7 @@ def _tool_oportunidades_por_periodo(args: dict, user: User) -> dict:
             'monto_mxn': _to_money(opp.monto),
             'etapa': opp.etapa_corta or opp.etapa_completa or '—',
             'producto': opp.producto or '—',
-            'fecha_creacion': opp.fecha_creacion.strftime('%Y-%m-%d') if opp.fecha_creacion else '—',
+            'fecha_creacion': timezone.localtime(opp.fecha_creacion).strftime('%Y-%m-%d') if opp.fecha_creacion else '—',
         })
 
     return {
@@ -971,7 +971,7 @@ def _tool_generar_reporte_excel(args: dict, user: User) -> dict:
     import uuid
     from django.core.cache import cache
 
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     mes = args.get('mes')
     anio = args.get('anio')
     if mes:
@@ -1324,7 +1324,7 @@ def _tool_historico_cliente(args: dict, user: User) -> dict:
     # Por año desde las opp ganadas (cotizado)
     cotizado_por_anio = {}
     for opp in ganadas_qs.only('monto', 'fecha_creacion'):
-        yr = opp.fecha_creacion.year if opp.fecha_creacion else 0
+        yr = timezone.localtime(opp.fecha_creacion).year if opp.fecha_creacion else 0
         cotizado_por_anio.setdefault(yr, {'monto': 0.0, 'count': 0})
         cotizado_por_anio[yr]['monto'] += _to_money(opp.monto)
         cotizado_por_anio[yr]['count'] += 1
@@ -1392,7 +1392,7 @@ def _tool_historico_cliente(args: dict, user: User) -> dict:
             'id': ult.id,
             'titulo': ult.oportunidad,
             'monto_mxn': _to_money(ult.monto),
-            'fecha': ult.fecha_actualizacion.strftime('%Y-%m-%d') if ult.fecha_actualizacion else '—',
+            'fecha': timezone.localtime(ult.fecha_actualizacion).strftime('%Y-%m-%d') if ult.fecha_actualizacion else '—',
         } if ult else None,
     }
 
@@ -1409,7 +1409,7 @@ def _tool_comparativa_kpi_mes(args: dict, user: User) -> dict:
             o 'explicito' usando mes_comparacion/anio_comparacion.
         mes_comparacion, anio_comparacion: cuando comparar_con='explicito'.
     """
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     mes_a = int(args.get('mes_actual') or ahora.month)
     anio_a = int(args.get('anio_actual') or ahora.year)
     mes_a = max(1, min(mes_a, 12))
@@ -1489,7 +1489,7 @@ def _tool_rendimiento_equipo_completo(args: dict, user: User) -> dict:
     if not (is_supervisor(user) or user.is_superuser):
         return {'error': 'Solo supervisores y admins pueden ver el rendimiento del equipo.'}
 
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     mes = int(args.get('mes') or ahora.month)
     anio = int(args.get('anio') or ahora.year)
     mes = max(1, min(mes, 12))
@@ -1661,7 +1661,7 @@ def _tool_rendimiento_equipo_completo(args: dict, user: User) -> dict:
 def _tool_ranking_productos(args: dict, user: User) -> dict:
     """Productos más vendidos del periodo, por monto ganado y por #
     oportunidades. Default: año actual."""
-    ahora = timezone.now()
+    ahora = timezone.localtime()
     anio = int(args.get('anio') or ahora.year)
     mes = args.get('mes')
 
