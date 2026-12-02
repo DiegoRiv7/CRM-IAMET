@@ -1079,7 +1079,8 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             if not target:
                 return {'error': f'No encuentro al vendedor "{vendedor}".'}
 
-    ahora = timezone.now()
+    # La BD guarda UTC: "hoy" y las horas van en hora local (TIME_ZONE).
+    ahora = timezone.localtime()
     hoy_inicio = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
     hoy_fin = hoy_inicio + timedelta(days=1)
     semana_fin = hoy_inicio + timedelta(days=7)
@@ -1128,8 +1129,8 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'tipo': 'actividad',
             'id': a.id,
             'titulo': a.titulo,
-            'fecha': a.fecha_inicio.isoformat() if a.fecha_inicio else None,
-            'fecha_legible': a.fecha_inicio.strftime('%Y-%m-%d %H:%M') if a.fecha_inicio else '—',
+            'fecha': timezone.localtime(a.fecha_inicio).isoformat() if a.fecha_inicio else None,
+            'fecha_legible': timezone.localtime(a.fecha_inicio).strftime('%Y-%m-%d %H:%M') if a.fecha_inicio else '—',
             'oportunidad_id': a.oportunidad_id,
             # Deeplink LISTO para el chip clickable: abre ESTA actividad de
             # calendario (no la oportunidad). El modelo lo copia tal cual.
@@ -1141,8 +1142,8 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'tipo': 'actividad',
             'id': t.id,
             'titulo': t.titulo,
-            'fecha': t.fecha_limite.isoformat(),
-            'fecha_legible': t.fecha_limite.strftime('%Y-%m-%d %H:%M'),
+            'fecha': timezone.localtime(t.fecha_limite).isoformat(),
+            'fecha_legible': timezone.localtime(t.fecha_limite).strftime('%Y-%m-%d %H:%M'),
             'oportunidad_id': t.oportunidad_id,
             'deeplink': f'actividad-opp:{t.id}',
         }
@@ -1152,8 +1153,8 @@ def _tool_actividades_pendientes(args: dict, user: User) -> dict:
             'tipo': 'tarea',
             'id': t.id,
             'titulo': t.titulo,
-            'fecha': t.fecha_limite.isoformat() if t.fecha_limite else None,
-            'fecha_legible': t.fecha_limite.strftime('%Y-%m-%d %H:%M') if t.fecha_limite else '—',
+            'fecha': timezone.localtime(t.fecha_limite).isoformat() if t.fecha_limite else None,
+            'fecha_legible': timezone.localtime(t.fecha_limite).strftime('%Y-%m-%d %H:%M') if t.fecha_limite else '—',
             'oportunidad_id': t.oportunidad_id,
             # Deeplink LISTO para el chip clickable: abre ESTA tarea (no la
             # oportunidad). El modelo lo copia tal cual. No se reusa `tarea:`
@@ -1254,7 +1255,7 @@ def _tool_buscar_cliente(args: dict, user: User) -> dict:
             ],
             'ultima_actividad': {
                 'titulo': ultima_act.titulo,
-                'fecha': ultima_act.fecha_inicio.strftime('%Y-%m-%d') if ultima_act.fecha_inicio else '—',
+                'fecha': timezone.localtime(ultima_act.fecha_inicio).strftime('%Y-%m-%d') if ultima_act.fecha_inicio else '—',
             } if ultima_act else None,
         })
 
