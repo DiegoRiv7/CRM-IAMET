@@ -137,6 +137,7 @@ urlpatterns = [
     path('api/tarea-oportunidad/<int:tarea_id>/', views.api_tarea_oportunidad_detail, name='api_tarea_oportunidad_detail'),
     path('api/todas-tareas-oportunidad/', views.api_todas_tareas_opp, name='api_todas_tareas_opp'),
     path('api/tarea-opp/<int:tarea_id>/detalle/', views.api_tarea_opp_detalle, name='api_tarea_opp_detalle'),
+    path('api/v2/prospecto/<int:prospecto_id>/responsable/', views_v2_crm.api_prospecto_responsable, name='api_prospecto_responsable'),
     path('api/v2/conversaciones/', views_v2_crm.api_conversaciones, name='api_conversaciones'),
     path('api/v2/tarea-opp/<int:tarea_id>/completar/', views_v2_crm.api_tarea_opp_completar, name='api_tarea_opp_completar'),
     path('api/tarea-opp/<int:tarea_id>/historial/', views.api_tarea_opp_historial, name='api_tarea_opp_historial'),

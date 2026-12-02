@@ -621,6 +621,8 @@ def api_prospecto_detalle(request, prospecto_id):
         # enseñaba a cualquiera que abriera la ficha, supervisores incluidos.
         'usuario_id': p.usuario_id,
         'es_mio': p.usuario_id == request.user.id,
+        # El servidor lo vuelve a validar en api_prospecto_responsable.
+        'puede_reasignar': is_supervisor(request.user) or is_administrador(request.user),
         # Oportunidades que salieron de este prospecto. El registro vive en la
         # base (FK prospecto_origen_directo), no en la sesión del modal: así
         # sigue ahí al cerrarlo y volver a abrirlo.

@@ -21,22 +21,24 @@ Convenciones obligatorias:
     - Importar helpers desde views_utils, no duplicar
     - Devolver JsonResponse({'ok': True/False, 'data': ..., 'error': ...})
 """
+import json
 import logging
 
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.models import User
 from django.db import transaction
 from django.db.models import Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from app.models import (
     Actividad, MailCorreo, MensajeOportunidad, Notificacion,
-    OportunidadAccesoBloqueado, Tarea, TareaOportunidad,
+    OportunidadAccesoBloqueado, Prospecto, Tarea, TareaOportunidad,
     TareaOportunidadHistorial, TodoItem,
 )
-from app.views_grupos import comparten_grupo
+from app.views_grupos import comparten_grupo, registrar_accion_grupo
 from app.views_utils import crear_notificacion, is_administrador, is_supervisor
 
 logger = logging.getLogger(__name__)
@@ -253,3 +255,68 @@ def api_conversaciones(request):
     except Exception:
         logger.exception('api_conversaciones')
         return JsonResponse({'ok': False, 'error': 'No se pudieron cargar las conversaciones.'}, status=500)
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def api_prospecto_responsable(request, prospecto_id):
+    """Cambiar el vendedor de un prospecto. Solo supervisores y administradores.
+
+    GET `?q=`: usuarios activos elegibles. POST `{usuario_id}`: reasigna. Igual
+    que al cambiar el responsable de una oportunidad, solo cambia el dueño: las
+    actividades y eventos ya creados no se mueven. Lo consume
+    prospecto_responsable_v2.js.
+    """
+    if not (is_supervisor(request.user) or is_administrador(request.user)):
+        return JsonResponse(
+            {'ok': False, 'error': 'Solo supervisores y administradores pueden cambiar el vendedor.'},
+            status=403)
+    prospecto = get_object_or_404(Prospecto.objects.select_related('usuario'), pk=prospecto_id)
+
+    if request.method == 'GET':
+        q = (request.GET.get('q') or '').strip()
+        usuarios = User.objects.filter(is_active=True)
+        for palabra in q.split():
+            usuarios = usuarios.filter(
+                Q(first_name__icontains=palabra) | Q(last_name__icontains=palabra)
+                | Q(username__icontains=palabra))
+        usuarios = usuarios.order_by('first_name', 'last_name', 'username')[:100]
+        return JsonResponse({'ok': True, 'data': {'usuarios': [
+            {'id': u.id, 'nombre': u.get_full_name() or u.username,
+             'actual': u.id == prospecto.usuario_id}
+            for u in usuarios]}})
+
+    try:
+        usuario_id = int(json.loads(request.body or '{}').get('usuario_id'))
+    except (ValueError, TypeError, AttributeError):
+        return JsonResponse({'ok': False, 'error': 'usuario_id requerido'}, status=400)
+    nuevo = User.objects.filter(pk=usuario_id, is_active=True).first()
+    if not nuevo:
+        return JsonResponse({'ok': False, 'error': 'Usuario no encontrado o inactivo'}, status=400)
+
+    nombre_nuevo = nuevo.get_full_name() or nuevo.username
+    if nuevo.id != prospecto.usuario_id:
+        prospecto.usuario = nuevo
+        # "Asignado por" dice quién se lo dio al vendedor ACTUAL; si se lo
+        # queda quien lo reasigna, nadie se lo asignó (igual que al crear).
+        prospecto.asignado_por = None if nuevo.id == request.user.id else request.user
+        prospecto.save(update_fields=['usuario', 'asignado_por', 'fecha_actualizacion'])
+        # Mismo aviso en el chat de grupo que al editar una oportunidad ajena.
+        try:
+            actor = request.user.get_full_name() or request.user.username
+            registrar_accion_grupo(
+                request.user, nuevo, 'editar_prospecto',
+                f'{actor} asignó el prospecto "{prospecto.nombre}" a {nombre_nuevo}',
+                objeto_tipo='prospecto', objeto_id=prospecto.id,
+                objeto_titulo=prospecto.nombre)
+        except Exception:
+            logger.exception('api_prospecto_responsable: aviso de grupo')
+
+    asig = prospecto.asignado_por
+    return JsonResponse({'ok': True, 'data': {
+        'usuario': nombre_nuevo,
+        'usuario_id': nuevo.id,
+        'es_mio': nuevo.id == request.user.id,
+        'asignado_por': (asig.get_full_name() or asig.username) if asig else None,
+        'asignado_por_id': asig.id if asig else None,
+    }})

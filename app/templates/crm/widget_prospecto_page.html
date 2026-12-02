@@ -66,6 +66,7 @@ display:none (su default).
     <form style="display:none;">{% csrf_token %}</form>
     {% include "crm/_widget_oportunidad.html" %}
     {% include "crm/_widget_prospecto.html" %}
+    <script src="{% static 'js/prospecto_responsable_v2.js' %}?v=20261202-1"></script>
     <script src="{% static 'js/crm_prospeccion.js' %}?v=20260819-edicion-inline"></script>
     <script>
         (function () {
