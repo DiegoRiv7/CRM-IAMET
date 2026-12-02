@@ -744,6 +744,11 @@ document.addEventListener('click', function(ev) {
         if (clienteAvatar) clienteAvatar.textContent = getInitials(data.cliente || '');
         if (clienteName) clienteName.textContent = data.cliente || '-';
 
+        // Supervisor/admin: clic en el vendedor para reasignar.
+        if (vendedorName && typeof window.prospectoResponsableWire === 'function') {
+            window.prospectoResponsableWire(vendedorName, data, renderStakeholders);
+        }
+
         // Asignado por (supervisor/admin que delegó el prospecto al vendedor)
         var asigRow = document.getElementById('wpAsignadoPorRow');
         var asigDiv = document.getElementById('wpAsignadoPorDivider');
