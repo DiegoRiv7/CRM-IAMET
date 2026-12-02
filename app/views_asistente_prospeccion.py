@@ -158,7 +158,7 @@ def _prospecto_context_block(prospecto: Prospecto) -> str:
     if pendientes:
         for a in pendientes:
             estado = 'vencida' if a.fecha_programada < ahora else 'pendiente'
-            fecha = a.fecha_programada.strftime('%Y-%m-%d %H:%M') if a.fecha_programada else '—'
+            fecha = timezone.localtime(a.fecha_programada).strftime('%Y-%m-%d %H:%M') if a.fecha_programada else '—'
             actividad_lines.append(
                 f'  - [{estado}] {a.get_tipo_display()} · {fecha} · {a.descripcion[:100]}'
             )
@@ -175,7 +175,7 @@ def _prospecto_context_block(prospecto: Prospecto) -> str:
         com_lines.append(f'  - **(Comentario inicial)** {p.comentarios[:300]}')
     for c in coms:
         autor = c.usuario.get_full_name() or c.usuario.username if c.usuario_id else 'desconocido'
-        fecha = c.fecha_creacion.strftime('%Y-%m-%d') if c.fecha_creacion else ''
+        fecha = timezone.localtime(c.fecha_creacion).strftime('%Y-%m-%d') if c.fecha_creacion else ''
         com_lines.append(f'  - **{autor}** ({fecha}): {c.texto[:300]}')
     if not com_lines:
         com_lines.append('  - (sin comentarios todavía)')

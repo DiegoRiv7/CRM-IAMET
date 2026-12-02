@@ -197,7 +197,7 @@ def _opp_context_block(opp: TodoItem) -> str:
     cot_lines = []
     if cots:
         for c in cots:
-            fecha = c.fecha_creacion.strftime('%Y-%m-%d') if c.fecha_creacion else '—'
+            fecha = timezone.localtime(c.fecha_creacion).strftime('%Y-%m-%d') if c.fecha_creacion else '—'
             total_cot = _money(c.total)
             titulo = (c.titulo or 'Cotización').strip()
             tipo = c.tipo_cotizacion or '—'
@@ -247,7 +247,7 @@ def _opp_context_block(opp: TodoItem) -> str:
     if tareas_pend.exists():
         for t in tareas_pend:
             estado_t = 'vencida' if (t.fecha_limite and t.fecha_limite < ahora) else 'pendiente'
-            fl = t.fecha_limite.strftime('%Y-%m-%d') if t.fecha_limite else '—'
+            fl = timezone.localtime(t.fecha_limite).strftime('%Y-%m-%d') if t.fecha_limite else '—'
             tareas_lines.append(f'  - [{estado_t}] {fl} · {(t.titulo or "")[:80]}')
     else:
         tareas_lines.append('  - **Sin tareas pendientes registradas.**')
@@ -262,11 +262,11 @@ def _opp_context_block(opp: TodoItem) -> str:
     act_lines = []
     if acts_vencidas.exists():
         for a in acts_vencidas:
-            fi = a.fecha_inicio.strftime('%Y-%m-%d %H:%M') if a.fecha_inicio else '—'
+            fi = timezone.localtime(a.fecha_inicio).strftime('%Y-%m-%d %H:%M') if a.fecha_inicio else '—'
             act_lines.append(f'  - [vencida] {fi} · {(a.titulo or "")[:80]}')
     if acts.exists():
         for a in acts:
-            fi = a.fecha_inicio.strftime('%Y-%m-%d %H:%M') if a.fecha_inicio else '—'
+            fi = timezone.localtime(a.fecha_inicio).strftime('%Y-%m-%d %H:%M') if a.fecha_inicio else '—'
             act_lines.append(f'  - [agendada] {fi} · {(a.titulo or "")[:80]}')
     if not act_lines:
         act_lines.append('  - **Sin actividades agendadas** (red flag — nadie está empujando).')
@@ -279,7 +279,7 @@ def _opp_context_block(opp: TodoItem) -> str:
         if not m.texto:
             continue
         autor = (m.usuario.get_full_name() or m.usuario.username) if m.usuario_id else 'desconocido'
-        fecha = m.fecha.strftime('%Y-%m-%d') if m.fecha else ''
+        fecha = timezone.localtime(m.fecha).strftime('%Y-%m-%d') if m.fecha else ''
         msg_lines.append(f'  - **{autor}** ({fecha}): {m.texto[:280]}')
     if not msg_lines:
         msg_lines.append('  - (sin mensajes en la conversación todavía)')
@@ -294,7 +294,7 @@ def _opp_context_block(opp: TodoItem) -> str:
     for em in emails:
         sentido = 'enviado' if em.carpeta_display == 'SENT' else 'recibido'
         de_para = em.remitente_email or em.remitente_nombre or '—'
-        fecha_em = em.fecha_envio.strftime('%Y-%m-%d %H:%M') if em.fecha_envio else '—'
+        fecha_em = timezone.localtime(em.fecha_envio).strftime('%Y-%m-%d %H:%M') if em.fecha_envio else '—'
         asunto = (em.asunto or '(sin asunto)').strip()
         # cuerpo_texto puede no estar cargado todavía si nunca se abrió.
         body = (em.cuerpo_texto or '').strip()
@@ -858,7 +858,8 @@ def _crear_actividad_para_opp(opp: TodoItem, request_user, descripcion: str,
         except Exception:
             fecha = None
     if fecha is None:
-        fecha = timezone.now() + timedelta(days=dias_desde_hoy)
+        # Hora local: con UTC el fin de semana se evaluaba en el día equivocado.
+        fecha = timezone.localtime() + timedelta(days=dias_desde_hoy)
         if fecha.weekday() == 5:
             fecha = fecha + timedelta(days=2)
         elif fecha.weekday() == 6:
