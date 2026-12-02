@@ -135,7 +135,10 @@ def api_tarea_opp_completar(request, tarea_id):
 def _oportunidades_involucradas(user):
     """Ids de las oportunidades donde participa `user`: es el dueño, escribió
     en la conversación, le avisaron de un mensaje (dueño o mención), o está en
-    alguna actividad o tarea ligada. Sin las que le bloquearon."""
+    alguna actividad o tarea ligada. Sin las que le bloquearon. Los
+    supervisores ven todas."""
+    if user.is_superuser or is_supervisor(user):
+        return set(TodoItem.objects.values_list('id', flat=True))
     ids = set(TodoItem.objects.filter(usuario=user).values_list('id', flat=True))
     # Las etiquetas internas ([ACT…], [mail:…]) también cuentan: las escribió
     # él al trabajar la oportunidad.
@@ -154,7 +157,7 @@ def _oportunidades_involucradas(user):
     ).values_list('oportunidad_id', flat=True).distinct())
     ids.discard(None)
     # Misma regla que puede_ver_oportunidad: a quien puede bloquear no le aplica.
-    if not (user.is_superuser or is_supervisor(user) or is_administrador(user)):
+    if not is_administrador(user):
         ids.difference_update(OportunidadAccesoBloqueado.objects.filter(usuario=user)
                               .values_list('oportunidad_id', flat=True))
     return ids
