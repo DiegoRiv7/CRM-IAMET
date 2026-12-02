@@ -57,7 +57,7 @@
 
         <!-- Tareas -->
         <button type="button" class="crm-sb-btn" id="btnTareas" data-tooltip="{% if request.user.userprofile.language == 'en' %}Tasks{% else %}Tareas{% endif %}"
-            {% if tab_activo == 'calendario' or tab_activo == 'correo' %}onclick="try{localStorage.setItem('crmView','tareas');}catch(e){};crmNav('?')"{% endif %}>
+            {% if tab_activo == 'calendario' or tab_activo == 'correo' or tab_activo == 'conversaciones' %}onclick="try{localStorage.setItem('crmView','tareas');}catch(e){};crmNav('?')"{% endif %}>
             <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>
             </svg>
@@ -66,7 +66,7 @@
 
         <!-- Proyectos -->
         <button type="button" class="crm-sb-btn" id="btnProyectos" data-tooltip="Proyectos"
-            {% if tab_activo == 'calendario' or tab_activo == 'correo' %}onclick="try{localStorage.setItem('crmView','proyectos');}catch(e){};crmNav('?')"{% else %}onclick="proyectosAbrir()"{% endif %}>
+            {% if tab_activo == 'calendario' or tab_activo == 'correo' or tab_activo == 'conversaciones' %}onclick="try{localStorage.setItem('crmView','proyectos');}catch(e){};crmNav('?')"{% else %}onclick="proyectosAbrir()"{% endif %}>
             <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
             </svg>
@@ -183,7 +183,7 @@
 
         <!-- Tareas -->
         <button type="button" class="crm-sb-btn" id="btnTareas" data-tooltip="{% if request.user.userprofile.language == 'en' %}Tasks{% else %}Tareas{% endif %}"
-            {% if tab_activo == 'calendario' or tab_activo == 'correo' %}onclick="try{localStorage.setItem('crmView','tareas');}catch(e){};crmNav('?')"{% endif %}>
+            {% if tab_activo == 'calendario' or tab_activo == 'correo' or tab_activo == 'conversaciones' %}onclick="try{localStorage.setItem('crmView','tareas');}catch(e){};crmNav('?')"{% endif %}>
             <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>
             </svg>
@@ -192,7 +192,7 @@
 
         <!-- Proyectos (visible para todos) -->
         <button type="button" class="crm-sb-btn" id="btnProyectos" data-tooltip="Proyectos"
-            {% if tab_activo == 'calendario' or tab_activo == 'correo' %}onclick="try{localStorage.setItem('crmView','proyectos');}catch(e){};crmNav('?')"{% else %}onclick="proyectosAbrir()"{% endif %}>
+            {% if tab_activo == 'calendario' or tab_activo == 'correo' or tab_activo == 'conversaciones' %}onclick="try{localStorage.setItem('crmView','proyectos');}catch(e){};crmNav('?')"{% else %}onclick="proyectosAbrir()"{% endif %}>
             <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
             </svg>
@@ -263,6 +263,15 @@
             <span class="crm-sb-label">Mi día</span>
         </button>
         {% endif %}
+
+        <!-- Conversaciones — mensajería de las oportunidades donde participa el
+             usuario. Sección completa (?tab=conversaciones); la ven todos. -->
+        <a href="/app/home/?tab=conversaciones" data-turbo="true" class="crm-sb-btn{% if tab_activo == 'conversaciones' %} active{% endif %}" id="btnConversaciones" data-tooltip="{% if request.user.userprofile.language == 'en' %}Conversations{% else %}Conversaciones{% endif %}">
+            <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/>
+            </svg>
+            <span class="crm-sb-label">{% if request.user.userprofile.language == 'en' %}Conversations{% else %}Conversaciones{% endif %}</span>
+        </a>
 
         {% if es_supervisor %}
         <!-- Admin (visible para supervisores incluso en modo ingeniero) -->

@@ -80,8 +80,8 @@
         var _btnProy = document.getElementById('btnProyectos');
         if (document.body) document.body.classList.remove('eng-initial-hide');
         _dashIngHide();
-        if (_urlTab === 'calendario') {
-            // Calendar mode — no landing override.
+        if (_urlTab === 'calendario' || _urlTab === 'conversaciones') {
+            // Página propia — no landing override.
         } else if (savedView === 'proyectos' && _btnProy) {
             _btnProy.click();
         } else if (btnTareas) {
