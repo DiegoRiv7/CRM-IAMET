@@ -3291,8 +3291,12 @@ matarían los bindings posteriores del mismo try-block. El markup original
         // de prospección: al guardar se abre ese prospecto para agendar la
         // siguiente. Va como argumento y no como variable suelta, para que
         // abrir el diálogo por otra vía no arrastre el prospecto anterior.
-        window.woActResAbrir = function (actId, prospectoId) {
+        // oppId igual: la oportunidad que se abre al guardar, solo si la actividad
+        // se abrió desde el calendario. Antes se leía _calCurrentOppId al guardar y
+        // se abría la última vista en el calendario aunque se completara otra.
+        window.woActResAbrir = function (actId, prospectoId, oppId) {
             window._woActResActId = actId;
+            window._woActResAbrirOppId = oppId || null;
             window._woActResTareaOppId = null;
             window._woActResOppId = null;
             window._woActResProspectoId = prospectoId || null;
@@ -3500,10 +3504,11 @@ matarían los bindings posteriores del mismo try-block. El markup original
                 if (window._woActResProspectoId && typeof abrirWidgetProspecto === 'function') {
                     var _pid = window._woActResProspectoId;
                     setTimeout(function () { abrirWidgetProspecto(_pid); }, 300);
-                } else if (!tareaOppId && window._calCurrentOppId && typeof window.openDetalle === 'function') {
+                } else if (window._woActResAbrirOppId && typeof window.openDetalle === 'function') {
                     // Si hay oportunidad ligada, abrirla para agendar la próxima actividad.
-                    window.openDetalle(window._calCurrentOppId);
+                    window.openDetalle(window._woActResAbrirOppId);
                 }
+                window._woActResAbrirOppId = null;
                 window._woActResProspectoId = null;
                 window._woActResActId = null;
                 window._woActResTareaOppId = null;
@@ -3574,8 +3579,11 @@ matarían los bindings posteriores del mismo try-block. El markup original
             // TareaOportunidad vinculada, y postea el resultado en la CONVERSACIÓN
             // del expediente. Antes el caso ligado a oportunidad se completaba
             // directo sin pedir constancia; ahora también la pide, como el calendario.
-            var _actId = window._woCurrentViewingActividadId || window._woCurrentViewingActCalId;
-            if (_actId) { woActResAbrir(_actId); return; }
+            if (window._woCurrentViewingActividadId) {
+                woActResAbrir(window._woCurrentViewingActividadId, null, window._calCurrentOppId);
+                return;
+            }
+            if (window._woCurrentViewingActCalId) { woActResAbrir(window._woCurrentViewingActCalId); return; }
 
             // Sin evento de calendario ligado: mismo diálogo. El resultado va
             // directo a la Conversación (endpoint v2), porque no hay Actividad
