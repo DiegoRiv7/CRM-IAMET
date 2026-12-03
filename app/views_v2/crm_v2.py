@@ -301,6 +301,8 @@ def api_prospecto_responsable(request, prospecto_id):
         # queda quien lo reasigna, nadie se lo asignó (igual que al crear).
         prospecto.asignado_por = None if nuevo.id == request.user.id else request.user
         prospecto.save(update_fields=['usuario', 'asignado_por', 'fecha_actualizacion'])
+        from app.aviso_prospecto import avisar_asignacion
+        avisar_asignacion(prospecto, asignador=request.user, request=request)
         # Mismo aviso en el chat de grupo que al editar una oportunidad ajena.
         try:
             actor = request.user.get_full_name() or request.user.username

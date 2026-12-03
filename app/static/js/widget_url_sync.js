@@ -108,6 +108,8 @@
     var KNOWN_OPENERS = {
         'opp': function (id) { return typeof window.openDetalle === 'function' && window.openDetalle(parseInt(id, 10)); },
         'proyecto': function (id) { return typeof window.proyectosVerDetalle === 'function' && window.proyectosVerDetalle(parseInt(id, 10)); },
+        // Enlace del correo "Te asignaron un prospecto" (app/aviso_prospecto.py).
+        'prospecto': function (id) { return typeof window.abrirWidgetProspecto === 'function' && window.abrirWidgetProspecto(parseInt(id, 10)); },
         // El resto (prospecto, idea, cert, curso, evento, tarea) se agregan
         // conforme cada widget exponga su función abrir(id) globalmente.
     };
