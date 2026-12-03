@@ -407,6 +407,9 @@ def api_crear_prospecto(request):
         if evento_origen_obj:
             create_kwargs['evento_origen'] = evento_origen_obj
     prospecto = Prospecto.objects.create(**create_kwargs)
+    if asignacion_externa:
+        from .aviso_prospecto import avisar_asignacion
+        avisar_asignacion(prospecto, asignador=request.user, request=request)
     if evento_origen_obj:
         from .models import EventoAsistente
         EventoAsistente.objects.create(evento=evento_origen_obj, prospecto=prospecto)

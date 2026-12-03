@@ -277,6 +277,9 @@ def api_leads_web(request):
                 comentarios=_comentarios_prospecto(data, cfg.nombre),
             )
 
+            from .aviso_prospecto import avisar_asignacion
+            avisar_asignacion(prospecto, request=request, origen='Formulario del sitio web')
+
             lead = LeadWeb.objects.create(
                 external_id=external_id,
                 fuente=fuente,
