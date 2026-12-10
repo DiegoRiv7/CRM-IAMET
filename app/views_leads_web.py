@@ -23,7 +23,7 @@ from django.views.decorators.csrf import csrf_exempt
 from .models import (
     Cliente, Contacto, LeadWeb, LeadWebConfig, Notificacion, Prospecto,
 )
-from .views_utils import is_supervisor
+from .views_utils import crear_notificacion, is_supervisor
 
 logger = logging.getLogger(__name__)
 
@@ -486,6 +486,98 @@ def _comentarios_venta(data):
     return '\n'.join(lineas)
 
 
+TITULO_TAREA_FACTURA = 'Solicitud de facturación'
+
+
+def _usuario_crm(identificador):
+    ident = str(identificador or '').strip()
+    if not ident:
+        return None
+    return (User.objects.filter(username__iexact=ident, is_active=True).first()
+            or User.objects.filter(email__iexact=ident, is_active=True).order_by('id').first())
+
+
+def _pesos(valor):
+    try:
+        return f"${float(valor or 0):,.2f}"
+    except (TypeError, ValueError):
+        return ''
+
+
+def _descripcion_tarea_factura(folio, data, factura):
+    lineas = [f'El cliente pidió factura de su compra en la tienda en línea (pedido {folio}).', '', 'Datos fiscales:']
+    for etiqueta, campo in (('RFC', 'rfc'), ('Razón social', 'razon'), ('Régimen fiscal', 'regimen'),
+                            ('C.P. fiscal', 'cp'), ('Uso de CFDI', 'uso'), ('Enviar la factura a', 'email')):
+        lineas.append(f"• {etiqueta}: {str(factura.get(campo) or '—').strip()[:200]}")
+    lineas += ['', 'Cliente:']
+    for etiqueta, campo in (('Empresa', 'empresa'), ('Contacto', 'contactName'), ('Correo', 'email'), ('Teléfono', 'phone')):
+        valor = str(data.get(campo) or '').strip()
+        if valor:
+            lineas.append(f'• {etiqueta}: {valor[:200]}')
+    items = data.get('items') if isinstance(data.get('items'), list) else []
+    lineas += ['', 'Cotización de lo que compró (precios sin IVA):']
+    for it in items[:60]:
+        if not isinstance(it, dict):
+            continue
+        try:
+            qty = float(it.get('qty') or 1)
+            importe = _pesos(qty * float(it.get('unitPrice') or 0))
+        except (TypeError, ValueError):
+            qty, importe = it.get('qty', 1), ''
+        sku = f" ({str(it.get('sku'))[:40]})" if it.get('sku') else ''
+        lineas.append(f"• {it.get('qty', 1)} × {str(it.get('name') or '')[:120]}{sku} — {_pesos(it.get('unitPrice'))} c/u = {importe}")
+    lineas += ['', f"Subtotal: {_pesos(data.get('subtotal'))}", f"IVA: {_pesos(data.get('iva'))}", f"Total: {_pesos(data.get('total'))}", '']
+    pago = ' · '.join(x for x in (str(data.get('paymentMethod') or '').strip(), str(data.get('pagoReferencia') or '').strip(),
+                                  str(data.get('pagadoEn') or '').strip()) if x)
+    if pago:
+        lineas.append(f'• Pago: {pago[:200]}')
+    entrega = str(data.get('delivery') or '').strip()
+    if entrega:
+        lineas.append(f'• Entrega: {entrega[:200]}')
+    url = str(data.get('url') or '').strip()
+    if url.startswith('http'):
+        lineas.append(f'• Pedido en la tienda: {url[:300]}')
+    lineas += ['', 'Origen: Tienda en línea.']
+    return '\n'.join(lineas)
+
+
+def _tarea_factura(opp, cfg, folio, estado, data):
+    """Tarea (no actividad) para facturar la compra. Una sola por pedido; si se cancela, se cancela."""
+    from .models import Tarea
+    existente = Tarea.objects.filter(oportunidad=opp, titulo__startswith=TITULO_TAREA_FACTURA).first()
+    if estado == 'cancelado':
+        if existente and existente.estado not in ('completada', 'cancelada'):
+            existente.estado = 'cancelada'
+            existente.save(update_fields=['estado'])
+        return None
+    factura = data.get('factura')
+    if existente or not isinstance(factura, dict) or estado == 'confirmado':  # se factura ya cobrado
+        return existente.id if existente else None
+    responsable_base = _responsable_efectivo(cfg)
+    asignado = _usuario_crm(factura.get('responsable')) or responsable_base
+    creador = _usuario_crm(factura.get('creador')) or responsable_base or asignado
+    if not creador:
+        return None
+    nombre_cliente = (opp.cliente.nombre_empresa if opp.cliente_id else '') or str(factura.get('razon') or 'Cliente')
+    tarea = Tarea.objects.create(
+        titulo=f'{TITULO_TAREA_FACTURA} — {nombre_cliente} · Tienda en línea'[:200],
+        descripcion=_descripcion_tarea_factura(folio, data, factura),
+        oportunidad=opp,
+        cliente=opp.cliente,
+        creado_por=creador,
+        asignado_a=asignado,
+        prioridad='alta',
+        estado='pendiente',
+    )
+    if asignado and asignado != creador:
+        crear_notificacion(
+            usuario_destinatario=asignado, tipo='tarea_asignada', titulo='Solicitud de facturación (tienda en línea)',
+            mensaje=f'{nombre_cliente} pidió factura de su compra en la tienda (pedido {folio}).',
+            tarea_id=tarea.id, tarea_titulo=tarea.titulo, oportunidad=opp, usuario_remitente=creador,
+        )
+    return tarea.id
+
+
 def _aplicar_etapa(opp, etapa, prob):
     from .models import EtapaPipeline
     ep = EtapaPipeline.objects.filter(pipeline=opp.tipo_negociacion, nombre=etapa).first()
@@ -530,7 +622,8 @@ def api_venta_tienda(request):
                 if opp.etapa_corta != etapa or opp.probabilidad_cierre != prob:
                     _aplicar_etapa(opp, etapa, prob)
                     opp.save(update_fields=['etapa_corta', 'etapa_completa', 'etapa_color', 'probabilidad_cierre', 'fecha_actualizacion'])
-                return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa})
+                tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
+                return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa, 'tarea_factura_id': tarea_id})
 
             if estado == 'cancelado':
                 # Cancelado antes de llegar al CRM (p. ej. nunca se pagó): no se crea nada.
@@ -590,6 +683,7 @@ def api_venta_tienda(request):
                 prospecto.oportunidad_creada = opp
                 prospecto.etapa = 'cerrado_ganado'
                 prospecto.save(update_fields=['oportunidad_creada', 'etapa', 'fecha_actualizacion'])
+            tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
 
             try:
                 Notificacion.objects.create(
@@ -605,4 +699,4 @@ def api_venta_tienda(request):
         return JsonResponse({'success': False, 'error': 'Error interno al registrar la venta'}, status=500)
 
     return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': True, 'etapa': etapa,
-                         'prospecto_id': prospecto.id if prospecto else None})
+                         'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id})
