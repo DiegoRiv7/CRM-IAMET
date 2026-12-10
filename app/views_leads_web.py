@@ -541,7 +541,7 @@ def _descripcion_tarea_factura(folio, data, factura):
     url = str(data.get('url') or '').strip()
     if url.startswith('http'):
         lineas.append(f'• Pedido en la tienda: {url[:300]}')
-    lineas += ['', 'Origen: Tienda en línea.']
+    lineas += ['', 'Al timbrarla: sube la factura (PDF y XML) al Drive de esta oportunidad, carpeta "Tienda en línea", y márcala como enviada en el panel de la tienda.', '', 'Origen: Tienda en línea.']
     return '\n'.join(lineas)
 
 
@@ -580,6 +580,60 @@ def _tarea_factura(opp, cfg, folio, estado, data):
             tarea_id=tarea.id, tarea_titulo=tarea.titulo, oportunidad=opp, usuario_remitente=creador,
         )
     return tarea.id
+
+
+CARPETA_TIENDA = 'Tienda en línea'
+MAX_DOC_TIENDA = 8 * 1024 * 1024
+
+
+def _bitacora_tienda(opp, cfg, data):
+    """Eventos del pedido → conversación de la oportunidad; documentos → su Drive
+    (carpeta "Tienda en línea"). Idempotente: no repite mensajes ni archivos."""
+    import base64
+    from django.core.files.base import ContentFile
+    from .models import ArchivoOportunidad, CarpetaOportunidad, MensajeOportunidad
+    autor = _usuario_crm(data.get('autor')) or _responsable_efectivo(cfg)
+    mensajes = archivos = 0
+    docs = data.get('documentos') if isinstance(data.get('documentos'), list) else []
+    if docs:
+        carpeta, _ = CarpetaOportunidad.objects.get_or_create(
+            oportunidad=opp, carpeta_padre=None, nombre=CARPETA_TIENDA, defaults={'creado_por': autor})
+        for d in docs[:10]:
+            if not isinstance(d, dict):
+                continue
+            nombre = str(d.get('nombre') or '').strip().replace('/', '_')[:200]
+            if not nombre or ArchivoOportunidad.objects.filter(oportunidad=opp, carpeta=carpeta, nombre_original=nombre).exists():
+                continue
+            try:
+                contenido = base64.b64decode(str(d.get('base64') or ''), validate=True)
+            except (ValueError, TypeError):
+                continue
+            if not contenido or len(contenido) > MAX_DOC_TIENDA:
+                continue
+            ext = nombre.rsplit('.', 1)[-1].lower() if '.' in nombre else ''
+            a = ArchivoOportunidad(
+                nombre_original=nombre, oportunidad=opp, carpeta=carpeta, subido_por=autor,
+                tipo_archivo='pdf' if ext == 'pdf' else 'documento', tamaño=len(contenido), extension=ext[:10],
+                mime_type=str(d.get('mime') or 'application/pdf')[:100],
+                # Comprobantes y garantías de la tienda no son PO ni facturas: que el módulo financiero no los lea.
+                procesado_financiero=True,
+            )
+            a.archivo.save(nombre, ContentFile(contenido), save=False)
+            a.save()
+            archivos += 1
+    eventos = data.get('eventos') if isinstance(data.get('eventos'), list) else []
+    for ev in eventos[:100]:
+        if not isinstance(ev, dict):
+            continue
+        texto = str(ev.get('texto') or '').strip()[:2000]
+        if not texto:
+            continue
+        texto = f'🛒 Tienda en línea · {texto}'
+        if MensajeOportunidad.objects.filter(oportunidad=opp, texto=texto).exists():
+            continue
+        MensajeOportunidad.objects.create(oportunidad=opp, usuario=autor, texto=texto)
+        mensajes += 1
+    return {'mensajes': mensajes, 'archivos': archivos}
 
 
 def _aplicar_etapa(opp, etapa, prob):
@@ -627,7 +681,9 @@ def api_venta_tienda(request):
                     _aplicar_etapa(opp, etapa, prob)
                     opp.save(update_fields=['etapa_corta', 'etapa_completa', 'etapa_color', 'probabilidad_cierre', 'fecha_actualizacion'])
                 tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
-                return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa, 'tarea_factura_id': tarea_id})
+                bitacora = _bitacora_tienda(opp, cfg, data)
+                return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa,
+                                     'tarea_factura_id': tarea_id, **bitacora})
 
             if estado == 'cancelado':
                 # Cancelado antes de llegar al CRM (p. ej. nunca se pagó): no se crea nada.
@@ -688,6 +744,7 @@ def api_venta_tienda(request):
                 prospecto.etapa = 'cerrado_ganado'
                 prospecto.save(update_fields=['oportunidad_creada', 'etapa', 'fecha_actualizacion'])
             tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
+            bitacora = _bitacora_tienda(opp, cfg, data)
 
             try:
                 Notificacion.objects.create(
@@ -703,4 +760,4 @@ def api_venta_tienda(request):
         return JsonResponse({'success': False, 'error': 'Error interno al registrar la venta'}, status=500)
 
     return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': True, 'etapa': etapa,
-                         'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id})
+                         'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id, **bitacora})
