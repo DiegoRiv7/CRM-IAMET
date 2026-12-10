@@ -7,10 +7,16 @@
 # igual que el responsable al que se asignan los prospectos creados.
 # ----------------------------------------------------------------------
 
+try:
+    from .empresa import modulo_activo
+except ImportError:  # instancia sin multiempresa: los módulos siempre están activos
+    def modulo_activo(_nombre):
+        return lambda vista: vista
 import json
 import logging
 import secrets
 
+from django.contrib.auth import authenticate
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.db import transaction
@@ -51,6 +57,66 @@ def _sitio_por_token(token):
         if cfg.token and constant_time_compare(token, cfg.token):
             return cfg
     return None
+
+
+@modulo_activo('sso_tienda')
+@csrf_exempt
+def api_validar_credenciales(request):
+    """
+    SSO para el panel de la Tienda del sitio web (iamet-platform).
+
+    El staff administra la Tienda con su MISMA cuenta del CRM: el sitio envía aquí
+    las credenciales tecleadas y el CRM las valida con Django auth, devolviendo el
+    permiso `puede_editar_tienda`. NUNCA salen hashes — el CRM valida y responde.
+
+        POST /app/api/auth/validar/
+        Header:  Authorization: Bearer <token de servicio de LeadWebConfig>
+        Body:    {"username": "<usuario o email>", "password": "..."}
+        ->       {ok, username, nombre, email, es_supervisor, puede_editar_tienda}
+
+    Respuestas: 401 token inválido / credenciales inválidas, 405 método, 400 JSON.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'ok': False, 'error': 'POST requerido'}, status=405)
+
+    # Mismo token de servicio máquina-a-máquina que los leads web.
+    LeadWebConfig.obtener()
+    cfg = _sitio_por_token(_token_del_request(request))
+    if not cfg:
+        return JsonResponse({'ok': False, 'error': 'Token inválido'}, status=401)
+
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, ValueError):
+        return JsonResponse({'ok': False, 'error': 'JSON inválido'}, status=400)
+
+    identificador = (data.get('username') or data.get('email') or '').strip()
+    password = data.get('password') or ''
+    if not identificador or not password:
+        return JsonResponse({'ok': False, 'error': 'Credenciales incompletas'}, status=400)
+
+    # Permitir iniciar sesión con email: resolver al username real.
+    username = identificador
+    if '@' in identificador:
+        u = User.objects.filter(email__iexact=identificador).order_by('id').first()
+        if u:
+            username = u.username
+
+    user = authenticate(username=username, password=password)
+    if user is None or not user.is_active:
+        return JsonResponse({'ok': False, 'error': 'Credenciales inválidas'}, status=401)
+
+    profile = getattr(user, 'userprofile', None)
+    # Supervisores siempre pueden; el resto necesita el flag (mismo criterio que Chat Web).
+    puede = is_supervisor(user) or bool(getattr(profile, 'puede_editar_tienda', False))
+    return JsonResponse({
+        'ok': True,
+        'username': user.username,
+        'nombre': (user.get_full_name() or user.username),
+        'email': user.email or '',
+        'es_supervisor': is_supervisor(user),
+        'puede_editar_tienda': puede,
+    })
 
 
 def _responsable_efectivo(cfg):
@@ -124,6 +190,7 @@ def _comentarios_prospecto(data, sitio_nombre='iamet.mx'):
     return '\n'.join(lineas)
 
 
+@modulo_activo('leads_web')
 @csrf_exempt
 def api_leads_web(request):
     """Recibe un lead desde la página web y lo convierte en Prospecto."""
@@ -198,18 +265,27 @@ def api_leads_web(request):
             # industria que la persona eligió en el formulario web, y que el
             # producto quede VACÍO — no sabemos qué marca busca hasta calificarlo.
             industria = (data.get('industry') or data.get('industria') or '').strip()[:50]
+            # Inscripciones de IAMET Academy: el mensaje llega como "Solicita el
+            # curso: ..." — el prospecto se nombra como solicitud de curso y el
+            # producto queda en CURSO para distinguirlo en el kanban.
+            mensaje_lead = str(data.get('problemDescription') or data.get('descripcion') or '').strip()
+            es_curso = mensaje_lead.lower().startswith('solicita el curso')
+            es_cotizacion = fuente == 'quote'
             prospecto = Prospecto.objects.create(
                 usuario=responsable,
-                nombre=f'Solicitud web — {nombre_cliente}'[:200],
+                nombre=(f'Solicitud de curso — {nombre_cliente}' if es_curso
+                        else f'Cotización de tienda — {nombre_cliente}' if es_cotizacion
+                        else f'Solicitud web — {nombre_cliente}')[:200],
                 cliente=cliente,
                 contacto=contacto,
-                producto='',
+                producto='CURSO' if es_curso else '',
                 area=industria or 'SISTEMAS',
                 comentarios=_comentarios_prospecto(data, cfg.nombre),
             )
 
             from .aviso_prospecto import avisar_asignacion
-            avisar_asignacion(prospecto, request=request, origen='Formulario del sitio web')
+            avisar_asignacion(prospecto, request=request,
+                              origen='Cotización en la tienda en línea' if es_cotizacion else 'Formulario del sitio web')
 
             lead = LeadWeb.objects.create(
                 external_id=external_id,
@@ -264,6 +340,7 @@ def _notificar_lead_nuevo(cfg, responsable, lead):
             logger.warning(f'[leads-web] No se pudo notificar a {u}: {e}')
 
 
+@modulo_activo('leads_web')
 @login_required
 def api_admin_leads_web(request):
     """Panel de Administración → Leads Web: sitios conectados + últimos leads."""
@@ -356,3 +433,180 @@ def api_admin_leads_web(request):
         'usuarios': usuarios,
         'leads': leads,
     })
+
+
+# ----------------------------------------------------------------------
+# Ventas de la tienda en línea → Oportunidad vendida (y su avance).
+#
+#   POST /app/api/tienda/venta/   Authorization: Bearer <token del sitio>
+#   {folio, estado, empresa, contactName, email, phone, subtotal (sin IVA),
+#    total, items:[{name, sku, qty, unitPrice}], paymentMethod, delivery, url}
+#
+# Misma llave y mismo responsable que los leads del sitio (LeadWebConfig). La
+# primera vez crea la oportunidad (probabilidad 100) en el pipeline runrate; las
+# siguientes solo mueven su etapa. Si el cliente había cotizado en la tienda, se
+# liga a ese prospecto y lo cierra como ganado. Idempotente por folio (PO).
+# ----------------------------------------------------------------------
+
+ETAPA_VENTA_TIENDA = {
+    'confirmado': ('Vendido s/PO', 100),
+    'pagado': ('Vendido c/PO', 100),
+    'surtiendo': ('En Tránsito', 100),
+    'en_almacen': ('Programado', 100),
+    'listo_retiro': ('Programado', 100),
+    'en_camino': ('Programado', 100),
+    'entregado': ('Entregado', 100),
+    'cancelado': ('Perdido', 0),
+}
+PREFIJO_VENTA_TIENDA = 'Tienda en línea · '
+
+
+def _comentarios_venta(data):
+    lineas = ['Venta en la tienda en línea.', '']
+    for etiqueta, campo in (('Contacto', 'contactName'), ('Correo', 'email'), ('Teléfono', 'phone'),
+                            ('Pago', 'paymentMethod'), ('Entrega', 'delivery')):
+        valor = str(data.get(campo) or '').strip()
+        if valor:
+            lineas.append(f'• {etiqueta}: {valor[:200]}')
+    items = data.get('items') if isinstance(data.get('items'), list) else []
+    if items:
+        lineas += ['', 'Productos:']
+        for it in items[:60]:
+            if not isinstance(it, dict):
+                continue
+            try:
+                precio = f"${float(it.get('unitPrice') or 0):,.2f}"
+            except (TypeError, ValueError):
+                precio = ''
+            sku = f" ({str(it.get('sku'))[:40]})" if it.get('sku') else ''
+            lineas.append(f"• {it.get('qty', 1)} × {str(it.get('name') or '')[:120]}{sku} — {precio} c/u sin IVA")
+    try:
+        lineas += ['', f"Subtotal sin IVA: ${float(data.get('subtotal') or 0):,.2f} · Total con IVA: ${float(data.get('total') or 0):,.2f}"]
+    except (TypeError, ValueError):
+        pass
+    url = str(data.get('url') or '').strip()
+    if url.startswith('http'):
+        lineas.append(f'Pedido en la tienda: {url[:300]}')
+    return '\n'.join(lineas)
+
+
+def _aplicar_etapa(opp, etapa, prob):
+    from .models import EtapaPipeline
+    ep = EtapaPipeline.objects.filter(pipeline=opp.tipo_negociacion, nombre=etapa).first()
+    opp.etapa_corta = etapa
+    opp.etapa_completa = etapa
+    if ep:
+        opp.etapa_color = ep.color
+    opp.probabilidad_cierre = prob
+
+
+@modulo_activo('leads_web')
+@csrf_exempt
+def api_venta_tienda(request):
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST requerido'}, status=405)
+    LeadWebConfig.obtener()
+    cfg = _sitio_por_token(_token_del_request(request))
+    if not cfg:
+        return JsonResponse({'success': False, 'error': 'Token inválido'}, status=401)
+    if not cfg.activo:
+        return JsonResponse({'success': False, 'error': 'Integración desactivada para este sitio'}, status=503)
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, ValueError):
+        return JsonResponse({'success': False, 'error': 'JSON inválido'}, status=400)
+
+    folio = str(data.get('folio') or '').strip()[:60]
+    estado = str(data.get('estado') or '').strip()
+    if not folio or estado not in ETAPA_VENTA_TIENDA:
+        return JsonResponse({'success': False, 'error': 'Falta el folio o el estado no es válido'}, status=400)
+    etapa, prob = ETAPA_VENTA_TIENDA[estado]
+
+    from .models import TodoItem
+    from django.utils import timezone
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        with transaction.atomic():
+            opp = (TodoItem.objects.select_for_update()
+                   .filter(po_number=folio, oportunidad__startswith=PREFIJO_VENTA_TIENDA).first())
+            if opp:
+                if opp.etapa_corta != etapa or opp.probabilidad_cierre != prob:
+                    _aplicar_etapa(opp, etapa, prob)
+                    opp.save(update_fields=['etapa_corta', 'etapa_completa', 'etapa_color', 'probabilidad_cierre', 'fecha_actualizacion'])
+                return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa})
+
+            if estado == 'cancelado':
+                # Cancelado antes de llegar al CRM (p. ej. nunca se pagó): no se crea nada.
+                return JsonResponse({'success': True, 'ignorado': True})
+
+            responsable = _responsable_efectivo(cfg)
+            if not responsable:
+                return JsonResponse({'success': False, 'error': 'No hay responsable configurado'}, status=500)
+
+            empresa = str(data.get('empresa') or data.get('company') or '').strip()[:200]
+            nombre_contacto = str(data.get('contactName') or '').strip()[:200]
+            email = str(data.get('email') or '').strip()[:254]
+            telefono = str(data.get('phone') or '').strip()[:30]
+            nombre_cliente = empresa or nombre_contacto or email or 'Cliente de la tienda en línea'
+            cliente = Cliente.objects.filter(nombre_empresa__iexact=nombre_cliente).first()
+            if not cliente:
+                cliente = Cliente.objects.create(
+                    nombre_empresa=nombre_cliente, contacto_principal=nombre_contacto or None,
+                    telefono=telefono or None, email=email or None, asignado_a=responsable,
+                )
+            contacto = None
+            if email:
+                contacto = Contacto.objects.filter(cliente=cliente, email__iexact=email).first()
+            if not contacto and (nombre_contacto or email):
+                contacto = Contacto.objects.create(nombre=nombre_contacto or email, email=email, telefono=telefono, cliente=cliente)
+
+            try:
+                monto = Decimal(str(data.get('subtotal') or '0')).quantize(Decimal('0.01'))
+            except (InvalidOperation, ValueError):
+                monto = Decimal('0.00')
+            hoy = timezone.localdate()
+            opp = TodoItem(
+                usuario=responsable,
+                oportunidad=f'{PREFIJO_VENTA_TIENDA}{folio}'[:200],
+                cliente=cliente,
+                contacto=contacto,
+                monto=monto,
+                mes_cierre=f'{hoy.month:02d}',
+                anio_cierre=hoy.year,
+                tipo_negociacion='runrate',
+                comentarios=_comentarios_venta(data),
+                po_number=folio,
+            )
+            _aplicar_etapa(opp, etapa, prob)
+
+            # ¿Venía de una cotización de la tienda? Se liga a ese prospecto y se cierra como ganado.
+            prospecto = None
+            if email:
+                lead = (LeadWeb.objects.filter(sitio=cfg, fuente='quote', email__iexact=email, prospecto__isnull=False)
+                        .exclude(prospecto__etapa__in=['cerrado_ganado', 'cerrado_perdido'])
+                        .select_related('prospecto').order_by('-id').first())
+                prospecto = lead.prospecto if lead else None
+            if prospecto:
+                opp.prospecto_origen_directo = prospecto
+            opp.save()
+            if prospecto:
+                prospecto.oportunidad_creada = opp
+                prospecto.etapa = 'cerrado_ganado'
+                prospecto.save(update_fields=['oportunidad_creada', 'etapa', 'fecha_actualizacion'])
+
+            try:
+                Notificacion.objects.create(
+                    usuario_destinatario=responsable, tipo='sistema',
+                    titulo='Venta en la tienda en línea',
+                    mensaje=f'{nombre_cliente} compró en la tienda (pedido {folio}, ${monto:,.2f} sin IVA). Ya está en tus oportunidades.',
+                    oportunidad=opp,
+                )
+            except Exception as e:
+                logger.warning(f'[tienda-venta] No se pudo notificar: {e}')
+    except Exception as e:
+        logger.error(f'[tienda-venta] Error con el pedido {folio}: {e}')
+        return JsonResponse({'success': False, 'error': 'Error interno al registrar la venta'}, status=500)
+
+    return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': True, 'etapa': etapa,
+                         'prospecto_id': prospecto.id if prospecto else None})

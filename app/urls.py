@@ -309,6 +309,10 @@ urlpatterns = [
     path('api/admin/alias-clientes/', views.api_admin_alias_clientes, name='api_admin_alias_clientes'),
     # Leads Web (integración con la página pública iamet-platform)
     path('api/leads/web/', views_leads_web.api_leads_web, name='api_leads_web'),
+    # Tienda en línea: ventas → oportunidades vendidas
+    path('api/tienda/venta/', views_leads_web.api_venta_tienda, name='api_venta_tienda'),
+    # SSO Tienda: valida credenciales del CRM para el panel de la tienda
+    path('api/auth/validar/', views_leads_web.api_validar_credenciales, name='api_validar_credenciales'),
     path('api/admin/leads-web/', views_leads_web.api_admin_leads_web, name='api_admin_leads_web'),
     # Clientes Potenciales (Prospectos)
     path('api/admin/prospectos/', views.api_admin_prospectos, name='api_admin_prospectos'),
