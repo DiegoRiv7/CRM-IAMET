@@ -119,6 +119,94 @@ def api_validar_credenciales(request):
     })
 
 
+# ----------------------------------------------------------------------
+# Cliente existente: antes de crear uno nuevo se busca en el CRM (RFC,
+# correo del contacto, correo del cliente, dominio corporativo y nombre
+# normalizado). Si existe, el prospecto/oportunidad es de SU responsable.
+# ----------------------------------------------------------------------
+_DOMINIOS_PUBLICOS = {
+    'gmail.com', 'hotmail.com', 'hotmail.es', 'outlook.com', 'outlook.es', 'live.com', 'live.com.mx',
+    'yahoo.com', 'yahoo.com.mx', 'icloud.com', 'me.com', 'mac.com', 'prodigy.net.mx', 'aol.com',
+    'msn.com', 'protonmail.com', 'proton.me', 'gmx.com', 'mail.com', 'zoho.com',
+}
+# Fragmentos de razón social que se ignoran al comparar (al final del nombre).
+_SUFIJOS_LEGALES = {
+    'SA', 'S', 'A', 'DE', 'C', 'V', 'CV', 'R', 'L', 'RL', 'SRL', 'SAPI', 'SAB', 'SC', 'AC', 'SPR', 'RI',
+    'SAS', 'INC', 'LLC', 'LTD', 'CORP', 'CO', 'P', 'I', 'B',
+}
+
+
+def _norm_empresa(nombre):
+    """'BD México, S.A. de C.V.' → 'BD MEXICO'. Sin acentos, puntuación ni sufijos legales al final."""
+    import re
+    import unicodedata
+    t = unicodedata.normalize('NFD', str(nombre or ''))
+    t = ''.join(c for c in t if unicodedata.category(c) != 'Mn').upper()
+    palabras = re.sub(r'[^A-Z0-9&]+', ' ', t).split()
+    while palabras and palabras[-1] in _SUFIJOS_LEGALES:
+        palabras.pop()
+    return ' '.join(palabras)
+
+
+def _mejor_cliente(ids):
+    """Entre varios clientes iguales (duplicados), el que tiene responsable y más oportunidades."""
+    from django.db.models import Count
+    from .models import Cliente
+    qs = (Cliente.objects.filter(id__in=ids).select_related('asignado_a')
+          .annotate(n_opp=Count('oportunidades', distinct=True)))
+    return sorted(qs, key=lambda c: (c.asignado_a_id is None, -c.n_opp, c.id))[0] if qs else None
+
+
+def _buscar_cliente_existente(empresa='', email='', rfc='', nombre_contacto=''):
+    """Devuelve (cliente, motivo) o (None, ''). Orden: RFC → correo exacto → nombre de la
+    empresa → dominio del correo (este último solo si no escribió empresa: el nombre manda)."""
+    from .models import Cliente, Contacto
+    email = str(email or '').strip().lower()
+    rfc = str(rfc or '').strip().upper()
+    if rfc and rfc not in ('XAXX010101000', 'XEXX010101000'):
+        c = Cliente.objects.filter(rfc__iexact=rfc).order_by('id').first()
+        if c:
+            return c, 'RFC'
+    if email:
+        ids = set(Contacto.objects.filter(email__iexact=email, cliente__isnull=False).values_list('cliente_id', flat=True))
+        ids |= set(Cliente.objects.filter(email__iexact=email).values_list('id', flat=True))
+        if ids:
+            return _mejor_cliente(ids), 'correo'
+    clave = _norm_empresa(empresa or nombre_contacto)
+    if len(clave) >= 2:
+        primera = clave.split()[0]
+        ids = [c.id for c in Cliente.objects.filter(nombre_empresa__icontains=primera[:20]).only('id', 'nombre_empresa')
+               if _norm_empresa(c.nombre_empresa) == clave]
+        if ids:
+            return _mejor_cliente(ids), 'nombre'
+    dominio = email.rsplit('@', 1)[-1] if '@' in email else ''
+    if not str(empresa or '').strip() and dominio and dominio not in _DOMINIOS_PUBLICOS:
+        ids = set(Contacto.objects.filter(email__iendswith='@' + dominio, cliente__isnull=False).values_list('cliente_id', flat=True))
+        ids |= set(Cliente.objects.filter(email__iendswith='@' + dominio).values_list('id', flat=True))
+        if ids:
+            # Solo si todos son la misma empresa (mismo nombre normalizado): si no, es ambiguo.
+            nombres = {_norm_empresa(n) for n in Cliente.objects.filter(id__in=ids).values_list('nombre_empresa', flat=True)}
+            if len(nombres) == 1:
+                return _mejor_cliente(ids), 'dominio del correo'
+    return None, ''
+
+
+def _responsable_de_cliente(cliente):
+    """Quién atiende a este cliente: su responsable; si no tiene, quien llevó su última oportunidad o prospecto."""
+    from .models import Prospecto, TodoItem
+    if not cliente:
+        return None, ''
+    if cliente.asignado_a_id and cliente.asignado_a.is_active:
+        return cliente.asignado_a, 'responsable del cliente'
+    opp = TodoItem.objects.filter(cliente=cliente, usuario__is_active=True).select_related('usuario').order_by('-id').first()
+    if opp:
+        return opp.usuario, 'última oportunidad del cliente'
+    pr = Prospecto.objects.filter(cliente=cliente, usuario__is_active=True).select_related('usuario').order_by('-id').first()
+    if pr:
+        return pr.usuario, 'último prospecto del cliente'
+    return None, ''
+
+
 def _responsable_efectivo(cfg):
     """Responsable configurado, o un supervisor como respaldo para no perder leads."""
     if cfg.responsable and cfg.responsable.is_active:
@@ -238,7 +326,13 @@ def api_leads_web(request):
     try:
         with transaction.atomic():
             nombre_cliente = empresa or nombre_contacto or email
-            cliente = Cliente.objects.filter(nombre_empresa__iexact=nombre_cliente).first()
+            cliente, motivo_cliente = _buscar_cliente_existente(empresa, email, '', nombre_contacto)
+            if cliente:
+                # Cliente que ya tenemos: el prospecto es de quien lo atiende.
+                dueno, por_que = _responsable_de_cliente(cliente)
+                if dueno:
+                    responsable = dueno
+                    data = {**data, 'clienteExistente': f'{cliente.nombre_empresa} (encontrado por {motivo_cliente}; asignado por {por_que})'}
             if not cliente:
                 cliente = Cliente.objects.create(
                     nombre_empresa=nombre_cliente,
@@ -694,11 +788,19 @@ def api_venta_tienda(request):
                 return JsonResponse({'success': False, 'error': 'No hay responsable configurado'}, status=500)
 
             empresa = str(data.get('empresa') or data.get('company') or '').strip()[:200]
+            factura_rfc = (data.get('factura') or {}).get('rfc', '') if isinstance(data.get('factura'), dict) else ''
             nombre_contacto = str(data.get('contactName') or '').strip()[:200]
             email = str(data.get('email') or '').strip()[:254]
             telefono = str(data.get('phone') or '').strip()[:30]
             nombre_cliente = empresa or nombre_contacto or email or 'Cliente de la tienda en línea'
-            cliente = Cliente.objects.filter(nombre_empresa__iexact=nombre_cliente).first()
+            cliente, motivo_cliente = _buscar_cliente_existente(empresa, email, factura_rfc, nombre_contacto)
+            nota_cliente = ''
+            if cliente:
+                dueno, por_que = _responsable_de_cliente(cliente)
+                if dueno:
+                    responsable = dueno
+                    nota_cliente = f'Cliente existente en el CRM: {cliente.nombre_empresa} (encontrado por {motivo_cliente}; asignado a {dueno.get_full_name() or dueno.username} por {por_que}).'
+                nombre_cliente = cliente.nombre_empresa
             if not cliente:
                 cliente = Cliente.objects.create(
                     nombre_empresa=nombre_cliente, contacto_principal=nombre_contacto or None,
@@ -724,7 +826,7 @@ def api_venta_tienda(request):
                 mes_cierre=f'{hoy.month:02d}',
                 anio_cierre=hoy.year,
                 tipo_negociacion='runrate',
-                comentarios=_comentarios_venta(data),
+                comentarios=_comentarios_venta(data) + (f'\n\n{nota_cliente}' if nota_cliente else ''),
                 po_number=folio,
             )
             _aplicar_etapa(opp, etapa, prob)
