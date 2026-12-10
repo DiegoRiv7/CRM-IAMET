@@ -828,12 +828,21 @@ def api_venta_tienda(request):
             _aplicar_etapa(opp, etapa, prob)
 
             # ¿Venía de una cotización de la tienda? Se liga a ese prospecto y se cierra como ganado.
+            # Primero la del mismo correo; si no, la más reciente del mismo cliente del CRM (otro correo
+            # de la misma empresa). Solo cotizaciones abiertas: nunca se reabre ni se duplica.
             prospecto = None
-            if email:
-                lead = (LeadWeb.objects.filter(sitio=cfg, fuente='quote', email__iexact=email, prospecto__isnull=False)
+            abiertas = (LeadWeb.objects.filter(sitio=cfg, fuente='quote', prospecto__isnull=False)
                         .exclude(prospecto__etapa__in=['cerrado_ganado', 'cerrado_perdido'])
-                        .select_related('prospecto').order_by('-id').first())
-                prospecto = lead.prospecto if lead else None
+                        .select_related('prospecto').order_by('-id'))
+            lead = abiertas.filter(email__iexact=email).first() if email else None
+            por_cliente = False
+            if not lead:
+                lead = abiertas.filter(prospecto__cliente=cliente).first()
+                por_cliente = bool(lead)
+            prospecto = lead.prospecto if lead else None
+            if prospecto and por_cliente:
+                opp.comentarios += (f'\n\nSe ligó a la cotización "{prospecto.nombre}" del mismo cliente '
+                                    f'(la cotizó {lead.email or "otro contacto"}).')
             if prospecto:
                 opp.prospecto_origen_directo = prospecto
             opp.save()
