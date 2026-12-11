@@ -676,6 +676,93 @@ def _tarea_factura(opp, cfg, folio, estado, data):
     return tarea.id
 
 
+TITULO_TAREA_OC = 'Solicitud de orden de compra'
+
+
+def _descripcion_tarea_oc(folio, data, compra):
+    lineas = [f'Se vendió en la tienda en línea (pedido {folio}). Genera la orden de compra al mayorista para surtirlo.', '']
+    pedido = compra.get('pedido') if isinstance(compra.get('pedido'), dict) else None
+    if pedido and pedido.get('numero'):
+        modo = ' (simulado)' if pedido.get('modo') == 'simulado' else ''
+        lineas.append(f"• Pedido ya colocado por la tienda en {str(pedido.get('proveedor') or 'el mayorista')[:60]}: "
+                      f"{str(pedido.get('numero'))[:40]}{modo} · estado: {str(pedido.get('estado') or '')[:30]}")
+    elif pedido and pedido.get('estado') == 'error':
+        lineas.append(f"• ⚠️ La tienda NO pudo colocar el pedido al mayorista: {str(pedido.get('error') or '')[:200]}. Hay que pedirlo a mano.")
+    else:
+        lineas.append('• La tienda aún no tiene número de pedido del mayorista (se agrega aquí en cuanto lo tenga).')
+    entrega = str(compra.get('entrega') or '').strip()
+    if entrega:
+        lineas.append(f'• Entrega del mayorista: {entrega[:120]}')
+    lineas += ['', 'Qué comprar:']
+    total_costo, moneda_total, completo = 0.0, '', True
+    for it in (compra.get('lineas') if isinstance(compra.get('lineas'), list) else [])[:60]:
+        if not isinstance(it, dict):
+            continue
+        qty = it.get('qty', 1)
+        prov = ' · '.join(x for x in (str(it.get('proveedor') or '').strip(), str(it.get('partNumber') or '').strip()) if x)
+        costo_txt = ''
+        try:
+            costo = float(it.get('costo'))
+            moneda = str(it.get('moneda') or '').strip()[:8]
+            costo_txt = f' — costo {_pesos(costo)} {moneda} c/u'.rstrip()
+            total_costo += costo * float(qty or 1)
+            moneda_total = moneda_total or moneda
+        except (TypeError, ValueError):
+            completo = False
+        lineas.append(f"• {qty} × {str(it.get('name') or '')[:120]}{f' ({prov[:80]})' if prov else ''}{costo_txt} · vendido a {_pesos(it.get('precio'))} c/u")
+    if total_costo:
+        lineas.append(f"Costo estimado total: {_pesos(total_costo)} {moneda_total}{'' if completo else ' (faltan costos de algunas líneas)'} — costo de lista de hoy; confírmalo en el portal.")
+    lineas += ['', f"Venta: subtotal {_pesos(data.get('subtotal'))} + IVA {_pesos(data.get('iva'))} = {_pesos(data.get('total'))}"]
+    cliente = ' · '.join(str(data.get(c) or '').strip()[:120] for c in ('empresa', 'contactName', 'email', 'phone') if str(data.get(c) or '').strip())
+    if cliente:
+        lineas.append(f'• Cliente: {cliente}')
+    if data.get('delivery'):
+        lineas.append(f"• Entrega al cliente: {str(data.get('delivery'))[:200]}")
+    lineas += ['', 'Al terminar: sube la orden de compra al Drive de esta oportunidad, carpeta "Tienda en línea".', '', 'Origen: Tienda en línea.']
+    return '\n'.join(lineas)
+
+
+def _tarea_orden_compra(opp, cfg, folio, estado, data):
+    """Tarea para Petriz: generar la orden de compra al mayorista. Una por pedido; se
+    actualiza (n.º del mayorista) mientras siga abierta y se cancela si el pedido se cancela."""
+    from .models import Tarea
+    existente = Tarea.objects.filter(oportunidad=opp, titulo__startswith=TITULO_TAREA_OC).first()
+    if estado == 'cancelado':
+        if existente and existente.estado not in ('completada', 'cancelada'):
+            existente.estado = 'cancelada'
+            existente.save(update_fields=['estado'])
+        return None
+    compra = data.get('compra')
+    if not isinstance(compra, dict) or estado == 'confirmado':  # solo ya cobrado
+        return existente.id if existente else None
+    if existente:
+        if existente.estado not in ('completada', 'cancelada'):
+            nueva = _descripcion_tarea_oc(folio, data, compra)
+            if nueva != existente.descripcion:
+                existente.descripcion = nueva
+                existente.save(update_fields=['descripcion'])
+        return existente.id
+    responsable_base = _responsable_efectivo(cfg)
+    asignado = _usuario_crm(compra.get('responsable')) or responsable_base
+    creador = _usuario_crm(compra.get('creador')) or responsable_base or asignado
+    if not creador:
+        return None
+    nombre_cliente = (opp.cliente.nombre_empresa if opp.cliente_id else '') or 'Cliente'
+    tarea = Tarea.objects.create(
+        titulo=f'{TITULO_TAREA_OC} — {nombre_cliente} · Tienda en línea'[:200],
+        descripcion=_descripcion_tarea_oc(folio, data, compra),
+        oportunidad=opp, cliente=opp.cliente, creado_por=creador, asignado_a=asignado,
+        prioridad='alta', estado='pendiente',
+    )
+    if asignado and asignado != creador:
+        crear_notificacion(
+            usuario_destinatario=asignado, tipo='tarea_asignada', titulo='Solicitud de orden de compra (tienda en línea)',
+            mensaje=f'{nombre_cliente} compró en la tienda (pedido {folio}): genera la orden de compra.',
+            tarea_id=tarea.id, tarea_titulo=tarea.titulo, oportunidad=opp, usuario_remitente=creador,
+        )
+    return tarea.id
+
+
 CARPETA_TIENDA = 'Tienda en línea'
 MAX_DOC_TIENDA = 8 * 1024 * 1024
 
@@ -775,9 +862,10 @@ def api_venta_tienda(request):
                     _aplicar_etapa(opp, etapa, prob)
                     opp.save(update_fields=['etapa_corta', 'etapa_completa', 'etapa_color', 'probabilidad_cierre', 'fecha_actualizacion'])
                 tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
+                tarea_oc_id = _tarea_orden_compra(opp, cfg, folio, estado, data)
                 bitacora = _bitacora_tienda(opp, cfg, data)
                 return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa,
-                                     'tarea_factura_id': tarea_id, **bitacora})
+                                     'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id, **bitacora})
 
             if estado == 'cancelado':
                 # Cancelado antes de llegar al CRM (p. ej. nunca se pagó): no se crea nada.
@@ -855,6 +943,7 @@ def api_venta_tienda(request):
                 prospecto.etapa = 'cerrado_ganado'
                 prospecto.save(update_fields=['oportunidad_creada', 'etapa', 'fecha_actualizacion'])
             tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
+            tarea_oc_id = _tarea_orden_compra(opp, cfg, folio, estado, data)
             bitacora = _bitacora_tienda(opp, cfg, data)
 
             try:
@@ -871,4 +960,4 @@ def api_venta_tienda(request):
         return JsonResponse({'success': False, 'error': 'Error interno al registrar la venta'}, status=500)
 
     return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': True, 'etapa': etapa,
-                         'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id, **bitacora})
+                         'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id, **bitacora})
