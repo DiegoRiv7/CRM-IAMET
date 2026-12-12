@@ -684,8 +684,12 @@ def _descripcion_tarea_oc(folio, data, compra):
                       f"{str(pedido.get('numero'))[:40]}{modo} · estado: {str(pedido.get('estado') or '')[:30]}")
     elif pedido and pedido.get('estado') == 'error':
         lineas.append(f"• ⚠️ La tienda NO pudo colocar el pedido al mayorista: {str(pedido.get('error') or '')[:200]}. Hay que pedirlo a mano.")
+    elif _lineas_manuales(compra) and len(_lineas_manuales(compra)) == len([x for x in (compra.get('lineas') or []) if isinstance(x, dict)]):
+        lineas.append(f'• Todo este pedido se pide A MANO (ver la tarea "{TITULO_TAREA_MANUAL}" del vendedor).')
     else:
         lineas.append('• La tienda aún no tiene número de pedido del mayorista (se agrega aquí en cuanto lo tenga).')
+    if _lineas_manuales(compra) and pedido and pedido.get('numero'):
+        lineas.append(f'• Ojo: las líneas marcadas ✋ no van en ese pedido; se piden a mano (tarea "{TITULO_TAREA_MANUAL}").')
     entrega = str(compra.get('entrega') or '').strip()
     if entrega:
         lineas.append(f'• Entrega del mayorista: {entrega[:120]}')
@@ -705,7 +709,8 @@ def _descripcion_tarea_oc(folio, data, compra):
             moneda_total = moneda_total or moneda
         except (TypeError, ValueError):
             completo = False
-        lineas.append(f"• {qty} × {str(it.get('name') or '')[:120]}{f' ({prov[:80]})' if prov else ''}{costo_txt} · vendido a {_pesos(it.get('precio'))} c/u")
+        a_mano = ' · ✋ PEDIR A MANO' if it.get('manual') else ''
+        lineas.append(f"• {qty} × {str(it.get('name') or '')[:120]}{f' ({prov[:80]})' if prov else ''}{costo_txt} · vendido a {_pesos(it.get('precio'))} c/u{a_mano}")
     if total_costo:
         lineas.append(f"Costo estimado total: {_pesos(total_costo)} {moneda_total}{'' if completo else ' (faltan costos de algunas líneas)'} — costo de lista de hoy; confírmalo en el portal.")
     lineas += ['', f"Venta: subtotal {_pesos(data.get('subtotal'))} + IVA {_pesos(data.get('iva'))} = {_pesos(data.get('total'))}"]
@@ -716,6 +721,71 @@ def _descripcion_tarea_oc(folio, data, compra):
         lineas.append(f"• Entrega al cliente: {str(data.get('delivery'))[:200]}")
     lineas += ['', 'Al terminar: sube la orden de compra al Drive de esta oportunidad, carpeta "Tienda en línea".', '', 'Origen: Tienda en línea.']
     return '\n'.join(lineas)
+
+
+TITULO_TAREA_MANUAL = 'Pedir manualmente al mayorista'
+
+
+def _lineas_manuales(compra):
+    return [it for it in (compra.get('lineas') if isinstance(compra.get('lineas'), list) else [])
+            if isinstance(it, dict) and it.get('manual')]
+
+
+def _descripcion_tarea_manual(folio, data, compra, manuales):
+    lineas = [f'Se vendió en la tienda en línea (pedido {folio}) algo que NO se pide solo por la API.',
+              'El cliente ya pagó y ve su pedido normal ("surtiendo"). Pídelo tú en el portal del mayorista.', '', 'Qué pedir:']
+    for it in manuales[:60]:
+        prov = ' · '.join(x for x in (str(it.get('proveedor') or '').strip(), str(it.get('partNumber') or '').strip()) if x)
+        motivo = str(it.get('motivoManual') or '').strip()
+        lineas.append(f"• {it.get('qty', 1)} × {str(it.get('name') or '')[:120]}{f' ({prov[:80]})' if prov else ''}{f' — {motivo[:80]}' if motivo else ''}")
+    uf = compra.get('usuarioFinal') if isinstance(compra.get('usuarioFinal'), dict) else {}
+    lineas += ['', 'Datos del usuario final (los pide el mayorista):']
+    for etiqueta, valor in (('Empresa', uf.get('empresa') or data.get('empresa')), ('RFC', uf.get('rfc')),
+                            ('Contacto', uf.get('contacto') or data.get('contactName')), ('Correo', uf.get('email') or data.get('email')),
+                            ('Teléfono', uf.get('telefono') or data.get('phone')), ('Dirección', uf.get('direccion')),
+                            ('C.P. fiscal', uf.get('cpFiscal'))):
+        if str(valor or '').strip():
+            lineas.append(f'• {etiqueta}: {str(valor).strip()[:200]}')
+    lineas += ['', 'Si falta un dato (p. ej. la dirección del sitio donde se instalará), pídeselo al cliente.',
+               'Entrega del mayorista: ' + (str(compra.get('entrega') or '').strip()[:120] or '—'),
+               '', 'Al pedirlo: anota aquí el n.º de pedido del mayorista. Cuando llegue, márcalo en el panel de la tienda como «Llegó a nuestro almacén».',
+               '', 'Origen: Tienda en línea.']
+    return '\n'.join(lineas)
+
+
+def _tarea_pedido_manual(opp, cfg, folio, estado, data):
+    """Tarea para el vendedor responsable: lo que el mayorista solo vende con datos del
+    usuario final (Cisco, Dell, Juniper…) se pide a mano. Una por pedido; se cancela si se cancela."""
+    from .models import Tarea
+    existente = Tarea.objects.filter(oportunidad=opp, titulo__startswith=TITULO_TAREA_MANUAL).first()
+    if estado == 'cancelado':
+        if existente and existente.estado not in ('completada', 'cancelada'):
+            existente.estado = 'cancelada'
+            existente.save(update_fields=['estado'])
+        return None
+    compra = data.get('compra')
+    if existente or not isinstance(compra, dict) or estado == 'confirmado':
+        return existente.id if existente else None
+    manuales = _lineas_manuales(compra)
+    if not manuales:
+        return None
+    asignado = opp.usuario or _responsable_efectivo(cfg)
+    creador = _usuario_crm(compra.get('creador')) or _responsable_efectivo(cfg) or asignado
+    if not asignado or not creador:
+        return None
+    nombre_cliente = (opp.cliente.nombre_empresa if opp.cliente_id else '') or 'Cliente'
+    tarea = Tarea.objects.create(
+        titulo=f'{TITULO_TAREA_MANUAL} — {nombre_cliente} · Tienda en línea'[:200],
+        descripcion=_descripcion_tarea_manual(folio, data, compra, manuales),
+        oportunidad=opp, cliente=opp.cliente, creado_por=creador, asignado_a=asignado,
+        prioridad='alta', estado='pendiente',
+    )
+    crear_notificacion(
+        usuario_destinatario=asignado, tipo='tarea_asignada', titulo='Pedido manual al mayorista (tienda en línea)',
+        mensaje=f'{nombre_cliente} compró en la tienda (pedido {folio}) algo que hay que pedir a mano al mayorista.',
+        tarea_id=tarea.id, tarea_titulo=tarea.titulo, oportunidad=opp, usuario_remitente=creador,
+    )
+    return tarea.id
 
 
 def _tarea_orden_compra(opp, cfg, folio, estado, data):
@@ -859,9 +929,11 @@ def api_venta_tienda(request):
                     opp.save(update_fields=['etapa_corta', 'etapa_completa', 'etapa_color', 'probabilidad_cierre', 'fecha_actualizacion'])
                 tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
                 tarea_oc_id = _tarea_orden_compra(opp, cfg, folio, estado, data)
+                tarea_manual_id = _tarea_pedido_manual(opp, cfg, folio, estado, data)
                 bitacora = _bitacora_tienda(opp, cfg, data)
                 return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa,
-                                     'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id, **bitacora})
+                                     'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id,
+                                     'tarea_manual_id': tarea_manual_id, **bitacora})
 
             if estado == 'cancelado':
                 # Cancelado antes de llegar al CRM (p. ej. nunca se pagó): no se crea nada.
@@ -940,6 +1012,7 @@ def api_venta_tienda(request):
                 prospecto.save(update_fields=['oportunidad_creada', 'etapa', 'fecha_actualizacion'])
             tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
             tarea_oc_id = _tarea_orden_compra(opp, cfg, folio, estado, data)
+            tarea_manual_id = _tarea_pedido_manual(opp, cfg, folio, estado, data)
             bitacora = _bitacora_tienda(opp, cfg, data)
 
             try:
@@ -956,4 +1029,5 @@ def api_venta_tienda(request):
         return JsonResponse({'success': False, 'error': 'Error interno al registrar la venta'}, status=500)
 
     return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': True, 'etapa': etapa,
-                         'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id, **bitacora})
+                         'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id,
+                         'tarea_manual_id': tarea_manual_id, **bitacora})
