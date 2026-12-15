@@ -217,6 +217,170 @@ def _responsable_efectivo(cfg):
     return respaldo
 
 
+# ----------------------------------------------------------------------
+# Vínculo tienda ↔ CRM: en la tienda (Clientes registrados) IAMET liga la
+# cuenta de una empresa a un Cliente del CRM y a un vendedor. La tienda manda
+# crmClienteId / crmVendedorId en cada evento de esa empresa y el CRM ya no
+# adivina: usa ese cliente y ese vendedor. Nunca cambia Cliente.asignado_a de
+# un cliente que ya existía (el vendedor solo atiende lo que llega de la tienda).
+# ----------------------------------------------------------------------
+
+def _id_entero(valor):
+    try:
+        n = int(valor)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _vinculo_tienda(data):
+    """(cliente, vendedor) que mandó la tienda; None en lo que no venga o no sirva."""
+    cliente = vendedor = None
+    cid = _id_entero(data.get('crmClienteId'))
+    vid = _id_entero(data.get('crmVendedorId'))
+    if data.get('crmClienteId') not in (None, '') and not cid:
+        logger.warning(f"[tienda-vinculo] crmClienteId inválido: {data.get('crmClienteId')!r}")
+    if data.get('crmVendedorId') not in (None, '') and not vid:
+        logger.warning(f"[tienda-vinculo] crmVendedorId inválido: {data.get('crmVendedorId')!r}")
+    if cid:
+        cliente = Cliente.objects.select_related('asignado_a').filter(id=cid).first()
+        if not cliente:
+            logger.warning(f'[tienda-vinculo] El cliente {cid} ya no existe en el CRM; se busca como siempre.')
+    if vid:
+        vendedor = User.objects.filter(id=vid, is_active=True).first()
+        if not vendedor:
+            logger.warning(f'[tienda-vinculo] El vendedor {vid} no existe o está inactivo; se asigna como siempre.')
+    return cliente, vendedor
+
+
+def _nombre_usuario(u):
+    return (u.get_full_name() or u.username) if u else ''
+
+
+def _url_cliente(request, cliente):
+    try:
+        return request.build_absolute_uri(f'/app/todos/?tab=crm&open_cliente={cliente.id}')
+    except Exception:
+        return ''
+
+
+def _cliente_json(request, c):
+    r = c.asignado_a if c.asignado_a_id else None
+    return {
+        'id': c.id,
+        'nombre': c.nombre_empresa,
+        'rfc': c.rfc or '',
+        'responsable': {'id': r.id, 'nombre': _nombre_usuario(r)} if r else None,
+        'url': _url_cliente(request, c),
+    }
+
+
+def _sitio_o_error(request):
+    """Token de la tienda (mismo de los leads). Devuelve (sitio, None) o (None, respuesta de error)."""
+    LeadWebConfig.obtener()
+    cfg = _sitio_por_token(_token_del_request(request))
+    if not cfg:
+        return None, JsonResponse({'success': False, 'error': 'Token inválido'}, status=401)
+    return cfg, None
+
+
+def _vendedores():
+    """Usuarios activos que pueden atender clientes (todos menos los ingenieros)."""
+    qs = User.objects.filter(is_active=True).exclude(userprofile__rol='ingeniero')
+    return sorted(qs, key=lambda u: _nombre_usuario(u).lower())
+
+
+@modulo_activo('leads_web')
+@csrf_exempt
+def api_tienda_vendedores(request):
+    """GET /app/api/tienda/vendedores/ → vendedores para ligar una empresa de la tienda."""
+    if request.method != 'GET':
+        return JsonResponse({'success': False, 'error': 'GET requerido'}, status=405)
+    _cfg, error = _sitio_o_error(request)
+    if error:
+        return error
+    return JsonResponse({'success': True, 'vendedores': [
+        {'id': u.id, 'username': u.username, 'nombre': _nombre_usuario(u), 'email': u.email or ''}
+        for u in _vendedores()
+    ]})
+
+
+@modulo_activo('leads_web')
+@csrf_exempt
+def api_tienda_clientes(request):
+    """
+    GET  /app/api/tienda/clientes/?q=texto → busca por empresa, RFC o correo (mín. 2 letras, máx. 20).
+    POST /app/api/tienda/clientes/ {nombre_empresa, rfc?, email?, telefono?, contacto?:{nombre,email,telefono},
+                                    vendedor_id, forzar?} → crea el cliente con ese vendedor como responsable.
+         409 si ya hay uno con el mismo RFC (o el mismo nombre, salvo forzar): devuelve ese cliente para ligarlo.
+    """
+    _cfg, error = _sitio_o_error(request)
+    if error:
+        return error
+    from django.db.models import Q
+
+    if request.method == 'GET':
+        q = str(request.GET.get('q') or '').strip()[:100]
+        if len(q) < 2:
+            return JsonResponse({'success': True, 'clientes': []})
+        por_contacto = Contacto.objects.filter(email__icontains=q, cliente__isnull=False).values_list('cliente_id', flat=True)
+        qs = (Cliente.objects.filter(Q(nombre_empresa__icontains=q) | Q(rfc__iexact=q) | Q(email__icontains=q)
+                                     | Q(id__in=list(por_contacto[:50])))
+              .select_related('asignado_a').order_by('nombre_empresa')[:20])
+        return JsonResponse({'success': True, 'clientes': [_cliente_json(request, c) for c in qs]})
+
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'GET o POST requerido'}, status=405)
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, ValueError):
+        return JsonResponse({'success': False, 'error': 'JSON inválido'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'success': False, 'error': 'JSON inválido'}, status=400)
+
+    nombre = str(data.get('nombre_empresa') or '').strip()[:200]
+    rfc = str(data.get('rfc') or '').strip().upper()[:20]
+    email = str(data.get('email') or '').strip()[:254]
+    telefono = str(data.get('telefono') or '').strip()[:20]
+    contacto = data.get('contacto') if isinstance(data.get('contacto'), dict) else {}
+    if len(nombre) < 2:
+        return JsonResponse({'success': False, 'error': 'Escribe el nombre de la empresa'}, status=400)
+    vendedor = User.objects.filter(id=_id_entero(data.get('vendedor_id')) or 0, is_active=True).first()
+    if not vendedor:
+        return JsonResponse({'success': False, 'error': 'Elige un vendedor activo'}, status=400)
+
+    if rfc and rfc not in ('XAXX010101000', 'XEXX010101000'):
+        previo = Cliente.objects.select_related('asignado_a').filter(rfc__iexact=rfc).order_by('id').first()
+        if previo:
+            return JsonResponse({'success': False, 'motivo': 'rfc', 'error': 'Ya hay un cliente con ese RFC en el CRM',
+                                 'cliente': _cliente_json(request, previo)}, status=409)
+    if not data.get('forzar'):
+        clave = _norm_empresa(nombre)
+        if len(clave) >= 2:
+            iguales = [c for c in Cliente.objects.filter(nombre_empresa__icontains=clave.split()[0][:20]).select_related('asignado_a')[:200]
+                       if _norm_empresa(c.nombre_empresa) == clave]
+            if iguales:
+                return JsonResponse({'success': False, 'motivo': 'nombre', 'error': 'Ya hay un cliente con ese nombre en el CRM',
+                                     'cliente': _cliente_json(request, iguales[0])}, status=409)
+
+    c_nombre = str(contacto.get('nombre') or '').strip()[:100]
+    c_email = str(contacto.get('email') or '').strip()[:254]
+    c_tel = str(contacto.get('telefono') or '').strip()[:30]
+    try:
+        with transaction.atomic():
+            cliente = Cliente.objects.create(
+                nombre_empresa=nombre, rfc=rfc, contacto_principal=c_nombre or None,
+                telefono=telefono or c_tel[:20] or None, email=email or c_email or None, asignado_a=vendedor,
+            )
+            if c_nombre or c_email:
+                Contacto.objects.create(nombre=c_nombre or c_email, email=c_email, telefono=c_tel, cliente=cliente)
+    except Exception as e:
+        logger.error(f'[tienda-vinculo] No se pudo crear el cliente {nombre!r}: {e}')
+        return JsonResponse({'success': False, 'error': 'Error interno al crear el cliente'}, status=500)
+    logger.info(f'[tienda-vinculo] Cliente {cliente.id} creado desde la tienda, responsable {vendedor.username}')
+    return JsonResponse({'success': True, 'cliente': _cliente_json(request, cliente)}, status=201)
+
+
 def _comentarios_prospecto(data, sitio_nombre='iamet.mx'):
     """Arma el bloque de comentarios del Prospecto con todo el contexto del lead."""
     lineas = ['Lead recibido desde la página web (%s).' % sitio_nombre, '']
@@ -258,7 +422,7 @@ def _comentarios_prospecto(data, sitio_nombre='iamet.mx'):
         'problemdescription', 'descripcion', 'verticalslug', 'vertical',
         'source', 'fuente', 'externalid', 'external_id', 'gclid', 'fbclid',
         'msclkid', 'referrer', 'landingurl', 'firstpage', 'sessionid',
-        'score', 'scorebreakdown', 'notes',
+        'score', 'scorebreakdown', 'notes', 'crmclienteid', 'crmvendedorid',
     }
     extras = []
     for clave, valor in data.items():
@@ -326,8 +490,17 @@ def api_leads_web(request):
     try:
         with transaction.atomic():
             nombre_cliente = empresa or nombre_contacto or email
-            cliente, motivo_cliente = _buscar_cliente_existente(empresa, email, '', nombre_contacto)
-            if cliente:
+            # Empresa de la tienda ligada a un cliente y un vendedor del CRM: no se adivina.
+            cliente_vinc, vendedor_vinc = _vinculo_tienda(data)
+            if cliente_vinc:
+                cliente, motivo_cliente = cliente_vinc, 'vínculo de la tienda'
+            else:
+                cliente, motivo_cliente = _buscar_cliente_existente(empresa, email, '', nombre_contacto)
+            if vendedor_vinc:
+                responsable = vendedor_vinc
+                if cliente:
+                    data = {**data, 'clienteExistente': f'{cliente.nombre_empresa} (por {motivo_cliente}; vendedor ligado en la tienda)'}
+            elif cliente:
                 # Cliente que ya tenemos: el prospecto es de quien lo atiende.
                 dueno, por_que = _responsable_de_cliente(cliente)
                 if dueno:
@@ -964,13 +1137,23 @@ def api_venta_tienda(request):
             email = str(data.get('email') or '').strip()[:254]
             telefono = str(data.get('phone') or '').strip()[:30]
             nombre_cliente = empresa or nombre_contacto or email or 'Cliente de la tienda en línea'
-            cliente, motivo_cliente = _buscar_cliente_existente(empresa, email, factura_rfc, nombre_contacto)
+            # Empresa de la tienda ligada a un cliente y un vendedor del CRM: no se adivina.
+            cliente_vinc, vendedor_vinc = _vinculo_tienda(data)
+            if cliente_vinc:
+                cliente, motivo_cliente = cliente_vinc, 'vínculo de la tienda'
+            else:
+                cliente, motivo_cliente = _buscar_cliente_existente(empresa, email, factura_rfc, nombre_contacto)
             nota_cliente = ''
-            if cliente:
+            if vendedor_vinc:
+                responsable = vendedor_vinc
+                quien = f'Cliente en el CRM: {cliente.nombre_empresa} (por {motivo_cliente})' if cliente else 'Cliente nuevo en el CRM'
+                nota_cliente = f'{quien}; vendedor ligado en la tienda: {_nombre_usuario(vendedor_vinc)}.'
+            elif cliente:
                 dueno, por_que = _responsable_de_cliente(cliente)
                 if dueno:
                     responsable = dueno
                     nota_cliente = f'Cliente existente en el CRM: {cliente.nombre_empresa} (encontrado por {motivo_cliente}; asignado a {dueno.get_full_name() or dueno.username} por {por_que}).'
+            if cliente:
                 nombre_cliente = cliente.nombre_empresa
             if not cliente:
                 cliente = Cliente.objects.create(

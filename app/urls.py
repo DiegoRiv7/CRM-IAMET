@@ -311,6 +311,8 @@ urlpatterns = [
     path('api/leads/web/', views_leads_web.api_leads_web, name='api_leads_web'),
     # Tienda en línea: ventas → oportunidades vendidas
     path('api/tienda/venta/', views_leads_web.api_venta_tienda, name='api_venta_tienda'),
+    path('api/tienda/vendedores/', views_leads_web.api_tienda_vendedores, name='api_tienda_vendedores'),
+    path('api/tienda/clientes/', views_leads_web.api_tienda_clientes, name='api_tienda_clientes'),
     # SSO Tienda: valida credenciales del CRM para el panel de la tienda
     path('api/auth/validar/', views_leads_web.api_validar_credenciales, name='api_validar_credenciales'),
     path('api/admin/leads-web/', views_leads_web.api_admin_leads_web, name='api_admin_leads_web'),
