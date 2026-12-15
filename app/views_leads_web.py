@@ -893,6 +893,17 @@ def _aplicar_etapa(opp, etapa, prob):
     opp.probabilidad_cierre = prob
 
 
+def _responsable_para_tienda(request, opp):
+    """Quién atiende la venta y su correo (la tienda le manda el aviso por correo)."""
+    u = opp.usuario
+    datos = {'nombre': (u.get_full_name() or u.username) if u else '', 'email': (u.email or '') if u else ''}
+    try:
+        url = request.build_absolute_uri(f'/app/home/?open_opp={opp.id}')
+    except Exception:
+        url = ''
+    return {'responsable': datos, 'oportunidad_url': url}
+
+
 @modulo_activo('leads_web')
 @csrf_exempt
 def api_venta_tienda(request):
@@ -933,7 +944,7 @@ def api_venta_tienda(request):
                 bitacora = _bitacora_tienda(opp, cfg, data)
                 return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': False, 'etapa': etapa,
                                      'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id,
-                                     'tarea_manual_id': tarea_manual_id, **bitacora})
+                                     'tarea_manual_id': tarea_manual_id, **bitacora, **_responsable_para_tienda(request, opp)})
 
             if estado == 'cancelado':
                 # Cancelado antes de llegar al CRM (p. ej. nunca se pagó): no se crea nada.
@@ -1030,4 +1041,4 @@ def api_venta_tienda(request):
 
     return JsonResponse({'success': True, 'oportunidad_id': opp.id, 'nuevo': True, 'etapa': etapa,
                          'prospecto_id': prospecto.id if prospecto else None, 'tarea_factura_id': tarea_id, 'tarea_oc_id': tarea_oc_id,
-                         'tarea_manual_id': tarea_manual_id, **bitacora})
+                         'tarea_manual_id': tarea_manual_id, **bitacora, **_responsable_para_tienda(request, opp)})
