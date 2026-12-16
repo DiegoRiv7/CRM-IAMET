@@ -538,9 +538,12 @@ def api_leads_web(request):
             mensaje_lead = str(data.get('problemDescription') or data.get('descripcion') or '').strip()
             es_curso = mensaje_lead.lower().startswith('solicita el curso')
             es_cotizacion = fuente == 'quote'
+            # Tienda en línea: "¿Necesitas instalación o configuración?" en la ficha del producto.
+            es_instalacion = mensaje_lead.lower().startswith('solicitud de instalación o configuración')
             prospecto = Prospecto.objects.create(
                 usuario=responsable,
                 nombre=(f'Solicitud de curso — {nombre_cliente}' if es_curso
+                        else f'Solicitud de instalación — {nombre_cliente}' if es_instalacion
                         else f'Cotización de tienda — {nombre_cliente}' if es_cotizacion
                         else f'Solicitud web — {nombre_cliente}')[:200],
                 cliente=cliente,
