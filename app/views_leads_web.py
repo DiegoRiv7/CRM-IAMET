@@ -725,13 +725,30 @@ ETAPA_VENTA_TIENDA = {
     'confirmado': ('Vendido s/PO', 100),
     'pagado': ('Vendido c/PO', 100),
     'surtiendo': ('En Tránsito', 100),
-    'en_almacen': ('Programado', 100),
-    'listo_retiro': ('Programado', 100),
+    'en_almacen': ('Equipo Recibido', 100),
+    'listo_retiro': ('Equipo Recibido', 100),
     'en_camino': ('Programado', 100),
     'entregado': ('Entregado', 100),
     'cancelado': ('Perdido', 0),
 }
 PREFIJO_VENTA_TIENDA = 'Tienda en línea · '
+
+# Orden de las etapas de una venta de la tienda. Lo que manda la tienda solo
+# hace AVANZAR la oportunidad: si el vendedor ya la movió más adelante (En
+# Tránsito, Equipo Recibido, Facturado…), un aviso viejo no la regresa.
+# 'Perdido' (pedido cancelado) siempre se aplica.
+ORDEN_ETAPAS_TIENDA = [
+    'Vendido s/PO', 'Vendido c/PO', 'En Tránsito', 'Equipo Recibido', 'Programado',
+    'Entregado', 'Confirmar Factura', 'Facturado', 'Esperando Pago', 'Ganado',
+]
+
+
+def _etapa_avanza(actual, nueva):
+    if nueva == 'Perdido' or actual not in ORDEN_ETAPAS_TIENDA:
+        return True
+    if nueva not in ORDEN_ETAPAS_TIENDA:
+        return False
+    return ORDEN_ETAPAS_TIENDA.index(nueva) > ORDEN_ETAPAS_TIENDA.index(actual)
 
 
 def _comentarios_venta(data):
@@ -1089,6 +1106,42 @@ def _responsable_para_tienda(request, opp):
 
 @modulo_activo('leads_web')
 @csrf_exempt
+def api_etapas_tienda(request):
+    """La tienda pregunta en qué etapa va la oportunidad de cada pedido.
+
+        POST /app/api/tienda/etapas/   (Bearer token del sitio)
+        Body: {"folios": ["T-000123", ...]}   (máx. 500)
+        ->    {"success": true, "etapas": {"T-000123": "En Tránsito", ...}}
+
+    Con eso la tienda mueve el pedido (En Tránsito, Equipo Recibido, Entregado)
+    y le avisa al cliente por correo. Solo lectura.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST requerido'}, status=405)
+    LeadWebConfig.obtener()
+    cfg = _sitio_por_token(_token_del_request(request))
+    if not cfg:
+        return JsonResponse({'success': False, 'error': 'Token inválido'}, status=401)
+    if not cfg.activo:
+        return JsonResponse({'success': False, 'error': 'Integración desactivada para este sitio'}, status=503)
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, ValueError):
+        return JsonResponse({'success': False, 'error': 'JSON inválido'}, status=400)
+    folios = data.get('folios') if isinstance(data.get('folios'), list) else []
+    folios = [str(f).strip()[:60] for f in folios[:500] if str(f or '').strip()]
+    from .models import TodoItem
+    etapas = {}
+    if folios:
+        for folio, etapa in (TodoItem.objects
+                             .filter(po_number__in=folios, oportunidad__startswith=PREFIJO_VENTA_TIENDA)
+                             .values_list('po_number', 'etapa_corta')):
+            etapas[folio] = etapa or ''
+    return JsonResponse({'success': True, 'etapas': etapas})
+
+
+@modulo_activo('leads_web')
+@csrf_exempt
 def api_venta_tienda(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'POST requerido'}, status=405)
@@ -1118,7 +1171,7 @@ def api_venta_tienda(request):
             opp = (TodoItem.objects.select_for_update()
                    .filter(po_number=folio, oportunidad__startswith=PREFIJO_VENTA_TIENDA).first())
             if opp:
-                if opp.etapa_corta != etapa or opp.probabilidad_cierre != prob:
+                if opp.etapa_corta != etapa and _etapa_avanza(opp.etapa_corta, etapa):
                     _aplicar_etapa(opp, etapa, prob)
                     opp.save(update_fields=['etapa_corta', 'etapa_completa', 'etapa_color', 'probabilidad_cierre', 'fecha_actualizacion'])
                 tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
