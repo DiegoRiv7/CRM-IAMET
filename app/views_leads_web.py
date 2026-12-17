@@ -540,10 +540,13 @@ def api_leads_web(request):
             es_cotizacion = fuente == 'quote'
             # Tienda en línea: "¿Necesitas instalación o configuración?" en la ficha del producto.
             es_instalacion = mensaje_lead.lower().startswith('solicitud de instalación o configuración')
+            # Tienda en línea: "Solicitar crédito" en Mi nivel (empresas sin Crédito IAMET).
+            es_credito = mensaje_lead.lower().startswith('solicitud de crédito')
             prospecto = Prospecto.objects.create(
                 usuario=responsable,
                 nombre=(f'Solicitud de curso — {nombre_cliente}' if es_curso
                         else f'Solicitud de instalación — {nombre_cliente}' if es_instalacion
+                        else f'Solicitud de crédito — {nombre_cliente}' if es_credito
                         else f'Cotización de tienda — {nombre_cliente}' if es_cotizacion
                         else f'Solicitud web — {nombre_cliente}')[:200],
                 cliente=cliente,
