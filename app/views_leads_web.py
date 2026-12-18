@@ -59,6 +59,11 @@ def _sitio_por_token(token):
     return None
 
 
+# Grupo de Django (sin migración: se crea al vuelo) de los vendedores que entran
+# a la Tienda a atender solo a sus clientes. Lo administra el panel de Permisos.
+GRUPO_VENDEDOR_TIENDA = 'Vendedor Tienda'
+
+
 @modulo_activo('sso_tienda')
 @csrf_exempt
 def api_validar_credenciales(request):
@@ -72,7 +77,12 @@ def api_validar_credenciales(request):
         POST /app/api/auth/validar/
         Header:  Authorization: Bearer <token de servicio de LeadWebConfig>
         Body:    {"username": "<usuario o email>", "password": "..."}
-        ->       {ok, username, nombre, email, es_supervisor, puede_editar_tienda}
+        ->       {ok, user_id, username, nombre, email, es_supervisor,
+                  puede_editar_tienda, vendedor_tienda}
+
+    `vendedor_tienda`: el usuario está en el grupo "Vendedor Tienda" → entra a la
+    Tienda solo para dar de alta y atender a SUS clientes (los ligados a su
+    `user_id` como vendedor). No da permiso de administrar la Tienda.
 
     Respuestas: 401 token inválido / credenciales inválidas, 405 método, 400 JSON.
     """
@@ -109,13 +119,16 @@ def api_validar_credenciales(request):
     profile = getattr(user, 'userprofile', None)
     # Supervisores siempre pueden; el resto necesita el flag (mismo criterio que Chat Web).
     puede = is_supervisor(user) or bool(getattr(profile, 'puede_editar_tienda', False))
+    vendedor_tienda = user.groups.filter(name=GRUPO_VENDEDOR_TIENDA).exists()
     return JsonResponse({
         'ok': True,
+        'user_id': user.id,
         'username': user.username,
         'nombre': (user.get_full_name() or user.username),
         'email': user.email or '',
         'es_supervisor': is_supervisor(user),
         'puede_editar_tienda': puede,
+        'vendedor_tienda': vendedor_tienda,
     })
 
 

@@ -83,6 +83,7 @@ def api_admin_usuarios(request):
                 'puede_crear_prospecto': getattr(profile, 'puede_crear_prospecto', False) if profile else False,
                 'puede_chat_web': getattr(profile, 'puede_chat_web', False) if profile else False,
                 'puede_editar_tienda': getattr(profile, 'puede_editar_tienda', False) if profile else False,
+                'vendedor_tienda': 'Vendedor Tienda' in grupos,
             })
         return JsonResponse({'usuarios': data})
 
@@ -423,6 +424,16 @@ def api_admin_permisos(request, user_id):
         profile.puede_editar_tienda = bool(data['puede_editar_tienda'])
         profile.save(update_fields=['puede_editar_tienda'])
         response_data['puede_editar_tienda'] = profile.puede_editar_tienda
+
+    if 'vendedor_tienda' in data:
+        # Grupo creado al vuelo (sin migración); lo lee el SSO de la Tienda.
+        from .views_leads_web import GRUPO_VENDEDOR_TIENDA
+        grupo, _ = Group.objects.get_or_create(name=GRUPO_VENDEDOR_TIENDA)
+        if data['vendedor_tienda']:
+            usuario.groups.add(grupo)
+        else:
+            usuario.groups.remove(grupo)
+        response_data['vendedor_tienda'] = bool(data['vendedor_tienda'])
 
     return JsonResponse(response_data)
 
