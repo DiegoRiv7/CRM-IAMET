@@ -319,6 +319,7 @@ urlpatterns = [
     path('api/leads/web/', views_leads_web.api_leads_web, name='api_leads_web'),
     path('api/tienda/venta/', views_leads_web.api_venta_tienda, name='api_venta_tienda'),
     path('api/tienda/etapas/', views_leads_web.api_etapas_tienda, name='api_etapas_tienda'),
+    path('api/oportunidad/<int:oportunidad_id>/tienda/confirmar-etapa/', views_leads_web.api_confirmar_etapa_tienda, name='api_confirmar_etapa_tienda'),
     path('api/tienda/vendedores/', views_leads_web.api_tienda_vendedores, name='api_tienda_vendedores'),
     path('api/tienda/clientes/', views_leads_web.api_tienda_clientes, name='api_tienda_clientes'),
     path('api/admin/leads-web/', views_leads_web.api_admin_leads_web, name='api_admin_leads_web'),

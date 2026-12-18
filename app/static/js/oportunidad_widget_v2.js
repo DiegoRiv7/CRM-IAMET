@@ -81,6 +81,93 @@
         else console.warn('[oppV2]', msg);
     }
 
+    /* ── Tienda en línea: confirmar antes de avisarle al cliente ──────
+       Mover una venta de la tienda a En Tránsito, Equipo Recibido o
+       Entregado ya no cambia el pedido del cliente por sí solo: aquí el
+       vendedor confirma (o no). Así un clic equivocado no le manda al
+       cliente un correo falso. */
+    var TEXTO_ETAPA_TIENDA = {
+        'En Tránsito': 'El pedido aparecerá como “En tránsito” y el cliente recibirá un correo.',
+        'Equipo Recibido': 'El pedido aparecerá como recibido en almacén y el cliente recibirá un correo con la fecha de entrega (o de recolección).',
+        'Entregado': 'El pedido aparecerá como entregado y el cliente recibirá un correo.'
+    };
+
+    function tiendaPreguntarEtapa(oppId, info, alTerminar) {
+        if (!info || !info.pendiente) { if (alTerminar) alTerminar(false); return; }
+        var etapa = info.pendiente;
+        var prev = document.getElementById('tiendaConfirmarEtapa');
+        if (prev) prev.remove();
+        var m = document.createElement('div');
+        m.id = 'tiendaConfirmarEtapa';
+        m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:99999;display:flex;align-items:center;justify-content:center;';
+        m.innerHTML = '<div role="dialog" aria-modal="true" style="background:#fff;border-radius:16px;padding:1.75rem;max-width:420px;width:90%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.25);">' +
+            '<div style="width:52px;height:52px;border-radius:50%;background:rgba(0,82,212,0.1);display:flex;align-items:center;justify-content:center;margin:0 auto 0.9rem;">' +
+            '<svg width="26" height="26" fill="none" stroke="#0052D4" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.3 2.3c-.6.6-.2 1.7.7 1.7H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"/></svg>' +
+            '</div>' +
+            '<h3 style="margin:0 0 0.4rem;font-size:1.1rem;font-weight:700;color:#1D1D1F;">¿Actualizar también el pedido en la tienda?</h3>' +
+            '<p style="margin:0 0 0.35rem;font-size:0.88rem;color:#1D1D1F;">Pedido <b>' + esc(info.folio) + '</b> → <b>' + esc(etapa) + '</b></p>' +
+            '<p style="margin:0 0 1.3rem;font-size:0.85rem;color:#86868B;line-height:1.5;">' + esc(TEXTO_ETAPA_TIENDA[etapa] || '') + '</p>' +
+            '<div style="display:flex;gap:0.6rem;justify-content:center;flex-wrap:wrap;">' +
+            '<button type="button" data-t-no style="background:#F2F2F7;color:#1D1D1F;border:none;padding:0.65rem 1.1rem;border-radius:10px;font-weight:600;font-size:0.88rem;cursor:pointer;">No, solo el CRM</button>' +
+            '<button type="button" data-t-si style="background:#0052D4;color:#fff;border:none;padding:0.65rem 1.1rem;border-radius:10px;font-weight:700;font-size:0.88rem;cursor:pointer;">Sí, avisar al cliente</button>' +
+            '</div></div>';
+        document.body.appendChild(m);
+        var hecho = false;
+        function cerrar(ok) {
+            if (hecho) return; hecho = true;
+            m.remove();
+            document.removeEventListener('keydown', tecla);
+            if (alTerminar) alTerminar(ok);
+        }
+        function tecla(e) { if (e.key === 'Escape') cerrar(false); }
+        document.addEventListener('keydown', tecla);
+        m.querySelector('[data-t-no]').addEventListener('click', function () {
+            notify('Solo se cambió el CRM; el pedido en la tienda sigue igual', 'info');
+            cerrar(false);
+        });
+        var si = m.querySelector('[data-t-si]');
+        si.addEventListener('click', function () {
+            si.disabled = true; si.textContent = 'Enviando...';
+            fetch('/app/api/oportunidad/' + oppId + '/tienda/confirmar-etapa/', {
+                method: 'POST',
+                headers: { 'X-CSRFToken': csrf(), 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ etapa: etapa })
+            }).then(function (r) { return r.json(); }).then(function (resp) {
+                if (resp.success) {
+                    notify('Listo: la tienda actualizará el pedido y le avisará al cliente', 'success');
+                    cerrar(true);
+                } else {
+                    notify(resp.error || 'No se pudo confirmar', 'error');
+                    si.disabled = false; si.textContent = 'Sí, avisar al cliente';
+                }
+            }).catch(function () {
+                notify('Error de conexión', 'error');
+                si.disabled = false; si.textContent = 'Sí, avisar al cliente';
+            });
+        });
+    }
+    window.tiendaPreguntarEtapa = tiendaPreguntarEtapa;
+
+    function pintarAvisoTienda(inst, d) {
+        var wrap = q(inst, 'pipelineWrap');
+        if (!wrap) return;
+        var aviso = q(inst, 'tiendaAviso');
+        var info = d && d.tienda;
+        if (!info || !info.pendiente || d.solo_consulta) { if (aviso) aviso.remove(); return; }
+        if (!aviso) {
+            aviso = document.createElement('div');
+            aviso.setAttribute('data-wo', 'tiendaAviso');
+            aviso.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0 0;padding:8px 12px;border-radius:10px;background:#FFF7E6;border:1px solid #FFD591;font-size:0.82rem;color:#1D1D1F;';
+            wrap.parentNode.insertBefore(aviso, wrap.nextSibling);
+        }
+        aviso.innerHTML = '<span>🛒 El pedido <b>' + esc(info.folio) + '</b> en la tienda todavía no está en <b>' + esc(info.pendiente) + '</b>; el cliente no ha sido avisado.</span>' +
+            '<button type="button" data-t-act style="background:#0052D4;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-weight:600;font-size:0.8rem;cursor:pointer;white-space:nowrap;">Actualizar pedido en la tienda</button>';
+        aviso.querySelector('[data-t-act]').addEventListener('click', function () {
+            tiendaPreguntarEtapa(inst.oppId, info, function (ok) { if (ok) load(inst, inst.oppId); });
+        });
+    }
+
     function getEtapasForTipo(tipo) {
         var cfg = (window._CRM_CONFIG && window._CRM_CONFIG.etapasPipeline) || {};
         var pipelineData = cfg[tipo];
@@ -799,6 +886,8 @@
             }
         }, 50);
 
+        pintarAvisoTienda(inst, d);
+
         // ── Info card ──
         pintarMonto(inst, d);
         var mesNombre = MES_NOMBRES[d.mes_cierre] || d.mes_cierre || '-';
@@ -1406,6 +1495,7 @@
                     hideSaveBar(inst);
                     emitOppChange(inst.oppId);
                     load(inst, inst.oppId);
+                    if (resp.tienda) tiendaPreguntarEtapa(inst.oppId, resp.tienda, function (ok) { if (ok && alive(inst)) load(inst, inst.oppId); });
                 } else {
                     notify(resp.error || 'Error al guardar', 'error');
                 }
@@ -1429,6 +1519,12 @@
                 notify('Etapa actualizada', 'success');
                 emitOppChange(inst.oppId);
                 load(inst, inst.oppId);
+                if (resp.tienda) {
+                    var oppId = inst.oppId;
+                    tiendaPreguntarEtapa(oppId, resp.tienda, function (ok) {
+                        if (ok && alive(inst) && inst.oppId === oppId) load(inst, oppId);
+                    });
+                }
             } else {
                 notify(resp.error || 'Error', 'error');
             }
