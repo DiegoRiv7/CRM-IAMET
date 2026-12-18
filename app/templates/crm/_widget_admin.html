@@ -534,6 +534,28 @@ window.admToggleLevantamiento = function(uid, val){
   });
 };
 
+window.admToggleEditarTienda = function(uid, val){
+  fetch('/app/api/admin/permisos/'+uid+'/',{
+    method:'PUT',
+    headers:{'Content-Type':'application/json','X-CSRFToken':getCsrf()},
+    body:JSON.stringify({puede_editar_tienda: val})
+  }).then(function(r){return r.json();}).then(function(res){
+    if(res.success) _showAdminToast('Permiso actualizado');
+    else _showAdminToast(res.error||'Error', false);
+  });
+};
+
+window.admToggleVendedorTienda = function(uid, val){
+  fetch('/app/api/admin/permisos/'+uid+'/',{
+    method:'PUT',
+    headers:{'Content-Type':'application/json','X-CSRFToken':getCsrf()},
+    body:JSON.stringify({vendedor_tienda: val})
+  }).then(function(r){return r.json();}).then(function(res){
+    if(res.success) _showAdminToast('Permiso actualizado');
+    else _showAdminToast(res.error||'Error', false);
+  });
+};
+
 window.admToggleCrearProspecto = function(uid, val){
   fetch('/app/api/admin/permisos/'+uid+'/',{
     method:'PUT',
@@ -1110,8 +1132,8 @@ window.loadPermisos = function(){
   fetch('/app/api/admin/usuarios/').then(function(r){return r.json();}).then(function(data){
     var h = '<div class="admin-card-inner">';
     h += '<div class="admin-content-header"><span class="admin-content-title">Control de Acceso</span></div>';
-    h += '<p class="admin-help">Los supervisores pueden ver todos los vendedores y acceder a este panel de administraci&oacute;n. Gesti&oacute;n Marketing: permite subir, editar y borrar material en el m&oacute;dulo Marketing. Levantamiento: habilita la app m&oacute;vil de levantamientos para vendedores (los ingenieros ya tienen acceso por su rol). Crear Prospecto: permite crear prospectos sin ser supervisor (los normales solo pueden asign&aacute;rselos a s&iacute; mismos o a su grupo).</p>';
-    h += '<table class="admin-table"><thead><tr><th>Usuario</th><th>Email</th><th>Acceso Supervisor</th><th>Gesti&oacute;n Marketing</th><th>Levantamiento</th><th>Crear Prospecto</th><th>Activo</th></tr></thead><tbody>';
+    h += '<p class="admin-help">Los supervisores pueden ver todos los vendedores y acceder a este panel de administraci&oacute;n. Gesti&oacute;n Marketing: permite subir, editar y borrar material en el m&oacute;dulo Marketing. Levantamiento: habilita la app m&oacute;vil de levantamientos para vendedores (los ingenieros ya tienen acceso por su rol). Crear Prospecto: permite crear prospectos sin ser supervisor (los normales solo pueden asign&aacute;rselos a s&iacute; mismos o a su grupo). Editar Tienda: permite administrar la Tienda del sitio (productos, precios, descuentos, existencias y pedidos) entrando con su misma cuenta del CRM (los supervisores siempre pueden). Vendedor Tienda: entra a la Tienda con su cuenta del CRM para dar de alta y atender a SUS clientes (solo ve los suyos, sus pedidos y sus estad&iacute;sticas).</p>';
+    h += '<table class="admin-table"><thead><tr><th>Usuario</th><th>Email</th><th>Acceso Supervisor</th><th>Gesti&oacute;n Marketing</th><th>Levantamiento</th><th>Crear Prospecto</th><th>Editar Tienda</th><th>Vendedor Tienda</th><th>Activo</th></tr></thead><tbody>';
     (data.usuarios||[]).forEach(function(u){
       var supChk = u.is_supervisor ? 'checked' : '';
       var mktChk = u.can_manage_marketing ? 'checked' : '';
@@ -1142,6 +1164,13 @@ window.loadPermisos = function(){
       h += '<td><label class="admin-toggle"><input type="checkbox" '+mktChk+' onchange="admToggleMarketing('+u.id+',this.checked)"><span class="admin-toggle-slider"></span></label></td>';
       h += '<td>'+levToggle+'</td>';
       h += '<td>'+prospToggle+'</td>';
+      // Supervisores: administran la Tienda por su rol → toggle informativo.
+      if (u.is_supervisor) {
+        h += '<td><label class="admin-toggle" title="Puede por su rol" style="opacity:0.55;cursor:not-allowed;"><input type="checkbox" checked disabled><span class="admin-toggle-slider"></span></label></td>';
+      } else {
+        h += '<td><label class="admin-toggle"><input type="checkbox" '+(u.puede_editar_tienda?'checked':'')+' onchange="admToggleEditarTienda('+u.id+',this.checked)"><span class="admin-toggle-slider"></span></label></td>';
+      }
+      h += '<td><label class="admin-toggle"><input type="checkbox" '+(u.vendedor_tienda?'checked':'')+' onchange="admToggleVendedorTienda('+u.id+',this.checked)"><span class="admin-toggle-slider"></span></label></td>';
       h += '<td><span class="admin-badge '+(u.is_active?'admin-badge-green':'admin-badge-red')+'">'+(u.is_active?'Activo':'Inactivo')+'</span></td>';
       h += '</tr>';
     });
