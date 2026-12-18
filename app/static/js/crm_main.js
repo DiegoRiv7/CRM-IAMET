@@ -1562,6 +1562,9 @@
                     if (resp.success) {
                         showToast('Etapa actualizada', 'success');
                         openDetalle(oppId);
+                        if (resp.tienda && typeof window.tiendaPreguntarEtapa === 'function') {
+                            window.tiendaPreguntarEtapa(oppId, resp.tienda, function (ok) { if (ok) openDetalle(oppId); });
+                        }
                     } else {
                         showToast(resp.error || 'Error', 'error');
                     }

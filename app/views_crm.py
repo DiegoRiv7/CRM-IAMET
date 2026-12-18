@@ -4540,11 +4540,24 @@ def editar_oportunidad_api(request, oportunidad_id):
             except Exception as e_proy:
                 logger.debug(f'[ProyectoIAMET] Error auto-creando proyecto: {e_proy}')
 
+        # Venta de la tienda movida a una etapa que el cliente ve: el widget le
+        # pregunta al vendedor si se actualiza el pedido y se le avisa al cliente.
+        tienda = None
+        if etapa_cambio:
+            try:
+                from .views_leads_web import info_tienda_oportunidad
+                info = info_tienda_oportunidad(oportunidad)
+                if info and info['pendiente'] == etapa_cambio:
+                    tienda = info
+            except Exception as e_t:
+                logger.warning(f'[Tienda] info de etapa: {e_t}')
+
         return JsonResponse({
             'success': True,
             'message': 'Oportunidad actualizada correctamente',
             'updated_values': updated_values,
             'tareas_automaticas': tareas_auto,
+            'tienda': tienda,
         })
         
     except Exception as e:
@@ -5624,6 +5637,12 @@ def api_oportunidad_detalle_crm(request, oportunidad_id):
         # oportunidad, sus cotizaciones y su conversación, pero los metadatos
         # comerciales no salen del servidor — ocultarlos solo en el front dejaba
         # las cifras en la respuesta, al alcance de cualquiera que la mirara.
+        try:
+            from .views_leads_web import info_tienda_oportunidad
+            data['tienda'] = info_tienda_oportunidad(todo)
+        except Exception:
+            data['tienda'] = None
+
         data['solo_consulta'] = es_ingeniero_restringido(request.user)
         if data['solo_consulta']:
             for campo in ('monto', 'probabilidad_cierre'):

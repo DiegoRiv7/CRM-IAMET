@@ -1126,8 +1126,9 @@ def api_etapas_tienda(request):
         Body: {"folios": ["T-000123", ...]}   (máx. 500)
         ->    {"success": true, "etapas": {"T-000123": "En Tránsito", ...}}
 
-    Con eso la tienda mueve el pedido (En Tránsito, Equipo Recibido, Entregado)
-    y le avisa al cliente por correo. Solo lectura.
+    Solo devuelve la etapa que un vendedor confirmó para la tienda (ver
+    api_confirmar_etapa_tienda); con eso la tienda mueve el pedido (En
+    Tránsito, Equipo Recibido, Entregado) y le avisa al cliente. Solo lectura.
     """
     if request.method != 'POST':
         return JsonResponse({'success': False, 'error': 'POST requerido'}, status=405)
@@ -1146,11 +1147,101 @@ def api_etapas_tienda(request):
     from .models import TodoItem
     etapas = {}
     if folios:
-        for folio, etapa in (TodoItem.objects
-                             .filter(po_number__in=folios, oportunidad__startswith=PREFIJO_VENTA_TIENDA)
-                             .values_list('po_number', 'etapa_corta')):
-            etapas[folio] = etapa or ''
+        opps = dict(TodoItem.objects
+                    .filter(po_number__in=folios, oportunidad__startswith=PREFIJO_VENTA_TIENDA)
+                    .values_list('id', 'po_number'))
+        # Solo las etapas que un vendedor confirmó: mover la oportunidad por
+        # error no le cambia el pedido al cliente ni le manda un correo.
+        confirmadas = etapas_confirmadas_tienda(opps.keys())
+        for opp_id, folio in opps.items():
+            etapas[folio] = confirmadas.get(opp_id, '')
     return JsonResponse({'success': True, 'etapas': etapas})
+
+
+# ── Confirmación del vendedor antes de mover el pedido en la tienda ──
+# Las etapas que la tienda sigue (y con las que le escribe al cliente). Mover la
+# oportunidad a una de ellas ya no basta: el vendedor confirma que se le avise
+# al cliente, y eso queda como actividad de la oportunidad.
+ETAPAS_AVISO_TIENDA = ('En Tránsito', 'Equipo Recibido', 'Entregado')
+TITULO_CONFIRMACION_TIENDA = 'Tienda: pedido actualizado'
+
+
+def es_venta_tienda(opp):
+    return bool(opp and (opp.oportunidad or '').startswith(PREFIJO_VENTA_TIENDA) and (opp.po_number or '').strip())
+
+
+def etapas_confirmadas_tienda(opp_ids):
+    """{opp_id: la etapa más avanzada que un vendedor confirmó para la tienda}."""
+    from .models import OportunidadActividad
+    ids = [i for i in opp_ids]
+    res = {}
+    if not ids:
+        return res
+    filas = (OportunidadActividad.objects
+             .filter(oportunidad_id__in=ids, tipo='sistema', titulo=TITULO_CONFIRMACION_TIENDA,
+                     estado_nuevo__in=ETAPAS_AVISO_TIENDA)
+             .values_list('oportunidad_id', 'estado_nuevo'))
+    for opp_id, etapa in filas:
+        previa = res.get(opp_id)
+        if not previa or ETAPAS_AVISO_TIENDA.index(etapa) > ETAPAS_AVISO_TIENDA.index(previa):
+            res[opp_id] = etapa
+    return res
+
+
+def info_tienda_oportunidad(opp):
+    """Lo que el widget necesita para preguntar o mostrar el botón; None si no es venta de la tienda."""
+    if not es_venta_tienda(opp):
+        return None
+    confirmada = etapas_confirmadas_tienda([opp.id]).get(opp.id, '')
+    actual = opp.etapa_corta or ''
+    pendiente = (actual in ETAPAS_AVISO_TIENDA and
+                 (not confirmada or ETAPAS_AVISO_TIENDA.index(actual) > ETAPAS_AVISO_TIENDA.index(confirmada)))
+    return {'folio': opp.po_number.strip(), 'etapa_confirmada': confirmada,
+            'pendiente': actual if pendiente else ''}
+
+
+@login_required
+def api_confirmar_etapa_tienda(request, oportunidad_id):
+    """El vendedor confirma que la tienda actualice el pedido y le avise al cliente.
+
+        POST /app/api/oportunidad/<id>/tienda/confirmar-etapa/   {"etapa": "En Tránsito"}
+
+    Solo confirma la etapa en la que está la oportunidad ahora. La tienda la
+    recoge en su siguiente revisión (cada 5 minutos).
+    """
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'error': 'POST requerido'}, status=405)
+    from .models import TodoItem, OportunidadActividad, MensajeOportunidad
+    from .views_crm import puede_ver_oportunidad
+    opp = TodoItem.objects.filter(pk=oportunidad_id).first()
+    if not opp or not puede_ver_oportunidad(request.user, opp.id):
+        return JsonResponse({'success': False, 'error': 'Oportunidad no encontrada'}, status=404)
+    if not es_venta_tienda(opp):
+        return JsonResponse({'success': False, 'error': 'Esta oportunidad no es una venta de la tienda'}, status=400)
+    try:
+        etapa = str(json.loads(request.body or '{}').get('etapa') or '').strip()
+    except (json.JSONDecodeError, ValueError, AttributeError):
+        etapa = ''
+    if etapa not in ETAPAS_AVISO_TIENDA:
+        return JsonResponse({'success': False, 'error': 'Esa etapa no cambia el pedido en la tienda'}, status=400)
+    if (opp.etapa_corta or '') != etapa:
+        return JsonResponse({'success': False, 'error': f'La oportunidad ya no está en {etapa}; recarga y vuelve a intentar'}, status=409)
+    with transaction.atomic():
+        TodoItem.objects.select_for_update().filter(pk=opp.id).first()
+        info = info_tienda_oportunidad(opp)
+        if info['pendiente'] != etapa:
+            return JsonResponse({'success': True, 'ya_estaba': True, 'tienda': info})
+        folio = info['folio']
+        OportunidadActividad.objects.create(
+            oportunidad=opp, tipo='sistema', titulo=TITULO_CONFIRMACION_TIENDA, usuario=request.user,
+            descripcion=f'Pedido {folio}: se confirmó «{etapa}» para la tienda y el correo al cliente.',
+            estado_anterior=info['etapa_confirmada'] or '', estado_nuevo=etapa)
+        nombre = request.user.get_full_name() or request.user.username
+        MensajeOportunidad.objects.create(
+            oportunidad=opp, usuario=request.user,
+            texto=(f'🛒 Tienda en línea · {nombre} confirmó «{etapa}» para el pedido {folio}. '
+                   'La tienda lo actualiza en unos minutos y le avisa al cliente por correo.'))
+    return JsonResponse({'success': True, 'tienda': info_tienda_oportunidad(opp)})
 
 
 @modulo_activo('leads_web')
@@ -1187,6 +1278,16 @@ def api_venta_tienda(request):
                 if opp.etapa_corta != etapa and _etapa_avanza(opp.etapa_corta, etapa):
                     _aplicar_etapa(opp, etapa, prob)
                     opp.save(update_fields=['etapa_corta', 'etapa_completa', 'etapa_color', 'probabilidad_cierre', 'fecha_actualizacion'])
+                # El pedido ya se movió en la tienda (y el cliente ya fue avisado): cuenta
+                # como confirmado, para que el CRM no le pida al vendedor volver a avisar.
+                if etapa in ETAPAS_AVISO_TIENDA and opp.usuario_id:
+                    from .models import OportunidadActividad
+                    previa = etapas_confirmadas_tienda([opp.id]).get(opp.id, '')
+                    if not previa or ETAPAS_AVISO_TIENDA.index(etapa) > ETAPAS_AVISO_TIENDA.index(previa):
+                        OportunidadActividad.objects.create(
+                            oportunidad=opp, tipo='sistema', titulo=TITULO_CONFIRMACION_TIENDA, usuario=opp.usuario,
+                            descripcion=f'Pedido {folio}: la tienda lo movió a «{etapa}» y avisó al cliente.',
+                            estado_anterior=previa, estado_nuevo=etapa)
                 tarea_id = _tarea_factura(opp, cfg, folio, estado, data)
                 tarea_oc_id = _tarea_orden_compra(opp, cfg, folio, estado, data)
                 tarea_manual_id = _tarea_pedido_manual(opp, cfg, folio, estado, data)
